@@ -10948,12 +10948,13 @@ export default function TakeoffCanvas() {
   const noteLabels = useMemo(() => qtyLabels(conditionTotals(conditions, shapes), units), [conditions, shapes, units]);
   const liveCounterRows = useMemo(() => counterRows(conditionTotals(conditions, shapes), activeCond, units), [conditions, shapes, activeCond, units]);
 
-  async function exportMarkedSet() {
+  async function exportMarkedSet(format = null) {
     setExporting(true); setCommitMsg("");
     try {
       const payload = buildPayload();
       await saveAnnotations(payload);
-      const { blob, filename } = await api.exportMarkedSet(id, false);   // positive print whatever the look
+      // positive print whatever the look; "bluebeam": the kept counts as Revu Count markups in a copy of each plan
+      const { blob, filename } = await api.exportMarkedSet(id, false, null, format);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url; a.download = safeFilename(filename);
@@ -14742,7 +14743,10 @@ export default function TakeoffCanvas() {
             { id: "import-takeoff", icon: "document", label: tx("Import takeoff (JSON)…"), title: tx("Load an OpenTakeoff export — shapes land as dashed proposals on open, scaled sheets; Accept turns them to ink"), onSelect: () => importInputRef.current?.click() },
             ...(view === "canvas" ? [] : panelTools.filter(p => p.annotate).map(p => ({ id: p.label, icon: p.icon, label: p.label, count: p.count, checked: !!p.on, onSelect: p.click }))),
             { section: "Export" },
-            { id: "marked", icon: "document", label: exporting ? tx("Exporting…") : tx("Export marked set (PDF)"), shortcut: "⌘P", disabled: exporting, onSelect: exportMarkedSet },
+            { id: "marked", icon: "document", label: exporting ? tx("Exporting…") : tx("Export marked set (PDF)"), shortcut: "⌘P", disabled: exporting, onSelect: () => exportMarkedSet() },
+            { id: "bluebeam", icon: "document", label: exporting ? tx("Exporting…") : tx("Export counts for Bluebeam (PDF)"), disabled: exporting,
+              title: tx("A copy of each plan with your kept counts as Bluebeam Revu Count markups, one group per condition in its color, editable in Revu. Several plan files download as a zip."),
+              onSelect: () => exportMarkedSet("bluebeam") },
             { id: "xlsx", icon: "takeoffs", label: exportingXlsx ? tx("Exporting…") : tx("Export Excel (.xlsx)"), disabled: exportingXlsx, onSelect: exportExcel },
             { id: "csv", icon: "audit", label: tx("Export CSV"), onSelect: exportCsv },
             { id: "json", icon: "database", label: tx("Export report (JSON)"), onSelect: exportJson },

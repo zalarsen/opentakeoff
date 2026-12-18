@@ -1185,10 +1185,12 @@ function makeApi(sendRequest = req) {
   // Marked-set PDF export — binary download, so fetch directly (sendRequest() JSON-parses)
   // dark=true → the negative print (inverted sheets, dark legend)
   // sheet=<key> → the single-sheet marked set (legend + that sheet) — the tab drag-out
-  exportMarkedSet: async (id, dark = false, sheet = null) => {
+  // format="bluebeam" → a copy of each plan file with the kept counts as Bluebeam Revu Count markups (a zip for several)
+  exportMarkedSet: async (id, dark = false, sheet = null, format = null) => {
     const qs = new URLSearchParams();
     if (dark) qs.set("dark", "1");
     if (sheet) qs.set("sheet", sheet);
+    if (format) qs.set("format", format);
     const res = await authedFetch(`/api/projects/${id}/canvas/export${qs.size ? `?${qs}` : ""}`);
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));

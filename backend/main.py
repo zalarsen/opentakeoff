@@ -11646,6 +11646,8 @@ def _run_symbol_sweep(*args, **kwargs):
 
 def _run_symbol_sweep_inner(project_id: str, body: SymbolSweepBody) -> tuple[dict, dict, str]:
     """(sweep result, annotations doc, canonical seed key). Raises HTTPException."""
+    if isinstance(body.seed, dict) and body.seed.get("condition"):
+        return _marker_taught_sweep(project_id, body)
     import sheet_image
     node = _node_bin()
     if not node or not _ENGINE_CLI.exists():
@@ -11664,7 +11666,7 @@ def _run_symbol_sweep_inner(project_id: str, body: SymbolSweepBody) -> tuple[dic
         if seed_box and not (r[0]<=seed_box[0]<=seed_box[2]<=r[2] and r[1]<=seed_box[1]<=seed_box[3]<=r[3]):
             raise HTTPException(422,'region must contain the entire seed')
     if not (isinstance(rect, list) and len(rect) == 4) and not (isinstance(point, list) and len(point) == 2):
-        raise HTTPException(status_code=422, detail="seed needs rect [x0,y0,x1,y1] or point [x,y] (page fractions)")
+        raise HTTPException(status_code=422, detail="seed needs rect [x0,y0,x1,y1] or point [x,y] (page fractions), or condition (taught by its count markers)")
     if rect and not (rect[2] > rect[0] and rect[3] > rect[1]):
         raise HTTPException(status_code=422, detail="seed.rect needs x1 > x0 and y1 > y0")
     source_dir = store.PROJECTS_DIR / project_id / "source"
@@ -11791,6 +11793,53 @@ def _run_symbol_sweep_inner(project_id: str, body: SymbolSweepBody) -> tuple[dic
                 "label text was not masked out of the linework (reading the sheet's text needs the Plan Indexer): a "
                 "text stroke that looks like the symbol can match — check those")]))
     return out, ann, seed_key
+
+
+def _marker_taught_sweep(project_id: str, body: SymbolSweepBody) -> tuple[dict, dict, str]:
+    """symbol_sweep seeded on a condition instead of one instance: the condition's kept count markers name the symbol
+    under each one (demolition sheets: one sheet counted by hand teaches the others). Same result shape as the engine's;
+    vector sheets only. Logic in marker_sweep.py."""
+    import marker_sweep
+    seed = body.seed
+    if seed.get("rect") or seed.get("point"):
+        raise HTTPException(status_code=422, detail="seed takes condition, or rect / point, not both")
+    ink = seed.get("ink") or "dark"
+    if ink not in marker_sweep.BANDS:
+        raise HTTPException(status_code=422, detail="seed.ink is dark (full-tone linework, the default) or grey "
+                                                    "(half-tone: existing to remain)")
+    with _ANN_LOCK:
+        ann = _read_annotations(project_id)
+    cond = _resolve_condition(ann, str(seed["condition"]))
+    ann_sheets = ann.get("sheets") or []
+
+    def canon(k: str) -> str:
+        return next((x["sheet_id"] for x in ann_sheets if _same_sheet(x.get("sheet_id", ""), k)), k)
+
+    teach_ids = seed.get("teach_sheet_ids")
+    if teach_ids is not None and (not isinstance(teach_ids, list) or not all(isinstance(k, str) for k in teach_ids)):
+        raise HTTPException(status_code=422, detail="seed.teach_sheet_ids is a list of sheet keys")
+    teach = [canon(k) for k in teach_ids][:12] if teach_ids else marker_sweep.teaching_sheets(ann, cond["id"])[:12]
+    remaining: list[str] = []
+    if body.sheet_ids:
+        targets = list(dict.fromkeys(canon(k) for k in body.sheet_ids))
+    elif body.scope == "all":
+        cap = max(1, min(200, body.max_sheets or 40))
+        targets = []
+        for f in canvas_sheets(project_id)["sheets"]:
+            if f.get("superseded_by"):
+                continue
+            for pg in range(1, int(f.get("pages") or 1) + 1):
+                key = canon(f["name"] if pg == 1 else f"{f['name']}#{pg}")
+                (remaining if len(targets) >= cap else targets).append(key)
+    else:
+        targets = [canon(body.sheet_id)]
+    try:
+        out = marker_sweep.sweep(store.PROJECTS_DIR / project_id / "source", ann, cond["id"], teach, targets, ink=ink)
+    except (FileNotFoundError, IndexError) as exc:
+        raise HTTPException(status_code=404, detail=f"teaching sheet not readable: {exc}") from exc
+    if remaining:
+        out["remaining"] = remaining
+    return out, ann, canon(body.sheet_id)
 
 
 def _sweep_note(out: dict) -> str:
@@ -12314,6 +12363,14 @@ async def _count_takeoff_sheet(project_id: str, body: CountTakeoffBody, request:
         raise HTTPException(404, "source sheet not found")
     except IndexError:
         raise HTTPException(404, "page out of range")
+    # a mark's letters printed at another size than the sheet's tags (a title, a circuit note) are not tags
+    import marker_sweep
+    try:
+        found["marks"], other_size = await run_in_threadpool(
+            marker_sweep.tag_size_check, store.PROJECTS_DIR / project_id / "source", sheet, found["marks"])
+    except Exception:   # noqa: BLE001 - the check only removes text; without it the tags stand as read
+        log.warning("count_takeoff tag size check failed on %s %s", project_id, sheet, exc_info=True)
+        other_size = {}
     with project_write_lock(project_id), _ANN_LOCK:
         ann = _read_annotations(project_id)
     if sheet not in {s.get("sheet_id") for s in ann.get("sheets") or []}:
@@ -12353,6 +12410,7 @@ async def _count_takeoff_sheet(project_id: str, body: CountTakeoffBody, request:
         row = {"mark": mark, "tags": len(tags), "in_schedule": read["in_schedule"].get(mark, 0) if not listing else 0,
                **({"count": sum(each), "typical_tags": [n for n in each if n > 1]} if any(n > 1 for n in each) else {}),
                "in_notes": found["in_notes"].get(mark, 0),
+               **({"other_text_size": other_size[mark]} if other_size.get(mark) else {}),
                **({"repeated_on_another_plan": read["repeated"][mark]} if read["repeated"].get(mark) and not listing else {})}
         sched = rows_by_mark.get(mark) or {}
         if sched.get("qty") is not None:
@@ -12413,6 +12471,29 @@ async def _count_takeoff_sheet(project_id: str, body: CountTakeoffBody, request:
     already = sum(int(r.get("already_on_canvas") or 0) for r in rows)
     off = [f"{r['mark']} {r['tags']} on the plan vs {r['schedule_qty']} in the schedule" for r in rows
            if r.get("matches_schedule") is False]
+    # A fixture drawn with no tag ("re-install existing, see keynote") is not in a tag count: the shapes beside the
+    # tags are searched for copies with no tag on the same drawing, and a tag with no fixture near it is listed. A
+    # check, never a count (marker_sweep.fixture_check; on a scan or a sheet with no tags it finds nothing).
+    check = None
+    if not listing and any(r["tags"] for r in rows):
+        import marker_sweep
+        try:
+            check = await run_in_threadpool(marker_sweep.fixture_check, store.PROJECTS_DIR / project_id / "source",
+                                            sheet, [r["mark"] for r in rows if r["tags"]])
+        except Exception:   # noqa: BLE001 - advisory; the count stands without it
+            log.warning("count_takeoff fixture check failed on %s %s", project_id, sheet, exc_info=True)
+        if check:
+            # only the tags this count read as fixtures: a mark in a schedule or a note has no fixture beside it
+            counted = lambda t: any(abs(q[0] - t["at_norm"][0]) + abs(q[1] - t["at_norm"][1]) <= 0.01  # noqa: E731
+                                    for q in outside.get(t["mark"]) or [])
+            lone = [t for t in check["tags_without_symbol"] if counted(t)]
+            # a mark none of whose tags has a symbol beside it is drawn some other way (equipment as a box, a
+            # fixture larger than a symbol): nothing to flag
+            per = {m: sum(1 for t in lone if t["mark"] == m) for m in {t["mark"] for t in lone}}
+            check["tags_without_symbol"] = [t for t in lone if per[t["mark"]] < len(outside.get(t["mark"]) or [])]
+        if check and region is not None:
+            inr = lambda p: region[0] <= p[0] <= region[2] and region[1] <= p[1] <= region[3]
+            check = {k: [x for x in v if inr(x["at_norm"])] for k, v in check.items()}
     return _receipt({"status": "done", "sheet_id": sheet, "proposed_count": len(shape_ids), "shape_ids": shape_ids,
             "counts": rows, "conditions_created": created, "marks_not_on_sheet": missing,
             **({"already_on_canvas": already} if already else {}),
@@ -12422,12 +12503,18 @@ async def _count_takeoff_sheet(project_id: str, body: CountTakeoffBody, request:
                                   "each fixture counted once, from the plan that tags it most"}
                if read["repeat_views"] and not listing else {}),
             **({"schedule_differences": off} if off else {}),
+            **({"untagged_fixtures": check["untagged"][:60]} if check and check["untagged"] else {}),
+            **({"tags_without_symbol": check["tags_without_symbol"][:60]} if check and check["tags_without_symbol"] else {}),
             **({"door_model": door_model} if door_model is not None else {}),
             "next": ((f"count_takeoff placed {len(shape_ids)} count marker(s) as pencil awaiting Accept, one per tag drawn on "
                       "the sheet. " if TOOL_COUNT_MARKERS else "count_takeoff read the tags (counts below) and placed no markers. ")
                      + "Report the count per mark against the schedule. A mark in marks_not_on_sheet is not tagged "
                      "here: run count_takeoff on the trade's other plan sheets. Existing-to-remain or owner-furnished fixtures: "
-                     "say so." + ("" if TOOL_COUNT_MARKERS else _SWEEP_NEXT)
+                     "say so." + (" untagged_fixtures are drawn in a mark's symbol with no tag beside them (often a "
+                                  "keynote such as re-install existing, listed in nearby_keynotes): not counted; look "
+                                  "at each (get_sheet_image crop) and add the ones that are this work."
+                                  if check and check["untagged"] else "")
+                     + ("" if TOOL_COUNT_MARKERS else _SWEEP_NEXT)
                      + ((" " + door_model["note"]) if door_model and door_model.get("note") else ""))}, refused, errors, "marker")
 
 
@@ -12504,6 +12591,148 @@ TRADE_TAKEOFF_SHEETS = 4           # plan sheets one trade_takeoff call counts o
 
 class TradeTakeoffBody(BaseModel):
     trade: str
+    # Options, all customizable. Each is None when not
+    # sent; save_options keeps the ones sent as this project's defaults for the trade (project record trade_options).
+    marks: list[CountMark] | None = None          # the marks to count, read by the caller: the schedule reader is skipped
+    skip_marks: list[str] | None = None           # marks left out (existing to remain, by others, owner furnished)
+    sheet_ids: list[str] | None = None            # count only these sheets (this run; never saved)
+    max_sheets: int | None = None                 # plan sheets counted per call (1-16)
+    sweep: str | None = None                      # auto | off: find symbols taught by kept count markers on other sheets
+    sweep_conditions: list[str] | None = None     # the count conditions to sweep (id or name); default: auto-chosen
+    sweep_sheets: str | None = None               # same_series (ED1xx teaches ED1xx) | same_kind (demolition or not) | all
+    ink: str | None = None                        # dark | grey (half-tone: existing to remain)
+    detail: str | None = None                     # brief | full
+    tag_sheets: str | None = None                 # add_up (every plan sheet adds its tags) | best_per_area
+    save_options: bool = False
+    clear_options: bool = False
+
+
+TRADE_OPTION_KEYS = ("marks", "skip_marks", "max_sheets", "sweep", "sweep_conditions", "sweep_sheets", "ink", "detail",
+                     "tag_sheets")
+TRADE_SWEEP_SHEETS = 24       # target sheets one call's marker sweep searches
+
+
+def _trade_option_defaults(trade: str) -> dict:
+    """What a run uses when neither the call nor the project names an option. Electrical runs sweep the conditions the
+    estimator counted by hand (demolition, devices) and answer brief; the other trades keep their shape of answer."""
+    electrical = trade in ("electrical", "lighting")
+    return {"marks": None, "skip_marks": [], "max_sheets": 8 if electrical else TRADE_TAKEOFF_SHEETS,
+            "sweep": "auto" if electrical else "off", "sweep_conditions": None, "sweep_sheets": "same_series",
+            "ink": "dark", "detail": "brief" if electrical else "full",
+            # lighting plans of one set draw different areas and are not retagged on the power plans, so each adds its
+            # own tags (two lighting plans of one floor each tag every mark: adding them up matched the schedule where
+            # one sheet per mark undercounted). Plumbing plans retag one floor's fixtures on each system's plan: once per area.
+            "tag_sheets": "add_up" if electrical else "best_per_area"}
+
+
+def _trade_options(project_id: str, trade: str, body: "TradeTakeoffBody") -> tuple[dict, dict]:
+    """(options in use, the ones that differ from the defaults). Order: the call, then the project's saved options for
+    the trade, then the defaults. Raises 422 on a value out of range."""
+    saved = {} if body.clear_options else dict(((store.get_project(project_id) or {}).get("trade_options") or {}).get(trade) or {})
+    sent = {k: getattr(body, k) for k in TRADE_OPTION_KEYS if getattr(body, k) is not None}
+    if "marks" in sent:
+        sent["marks"] = [m.model_dump() for m in sent["marks"]]
+    opts = {**_trade_option_defaults(trade), **saved, **sent}
+    if not 1 <= int(opts["max_sheets"]) <= 16:
+        raise HTTPException(422, "max_sheets is 1 to 16")
+    for key, allowed in (("sweep", ("auto", "off")), ("sweep_sheets", ("same_series", "same_kind", "all")),
+                         ("ink", ("dark", "grey")), ("detail", ("brief", "full")),
+                         ("tag_sheets", ("add_up", "best_per_area"))):
+        if opts[key] not in allowed:
+            raise HTTPException(422, f"{key} is one of {', '.join(allowed)}")
+    if opts["marks"] is not None and not 1 <= len(opts["marks"]) <= 120:
+        raise HTTPException(422, "marks lists 1 to 120 marks")
+    if body.save_options or body.clear_options:
+        keep = {} if body.clear_options else {**saved, **sent}
+        all_opts = dict((store.get_project(project_id) or {}).get("trade_options") or {})
+        all_opts[trade] = keep
+        store.update_project(project_id, trade_options=all_opts)
+    defaults = _trade_option_defaults(trade)
+    return opts, {k: v for k, v in opts.items() if v != defaults.get(k)}
+
+
+_SERIES = re.compile(r"^([A-Z]{1,3})[-\s]?(\d)")
+
+
+def _sheet_series(number: str) -> tuple[str, str]:
+    """("ED", "1") for ED101, ("E", "3") for E301 or E3.01, ("E", "1") for E1.0; ("", "") when not read."""
+    m = _SERIES.match((number or "").strip().upper())
+    return (m.group(1), m.group(2)) if m else ("", "")
+
+
+def _trade_pages(project_id: str, trade: str, numbers: dict) -> list[str]:
+    """Every plan page of the trade's discipline (its sheet number starts with the trade's letter; legend sheets out),
+    or every plan page when the set has no sheet numbers read."""
+    import pdfdoc
+    letter = _TRADE_DISCIPLINE.get(trade, "")
+    plans = plan_index.plan_pdf_names(store.PROJECTS_DIR / project_id)
+    out = []
+    for path in sorted((store.PROJECTS_DIR / project_id / "source").glob("*.pdf")):
+        if plans and path.name not in plans:
+            continue
+        try:
+            with pdfdoc.open_pdf(path) as doc:
+                pages = doc.page_count
+        except Exception:   # noqa: BLE001 - an unreadable file is skipped
+            continue
+        for page in range(1, pages + 1):
+            key = path.name if page == 1 else f"{path.name}#{page}"
+            number = (numbers.get(key) or "").strip().upper()
+            if numbers and (not number.startswith(letter) or _GENERAL_SHEET.match(number)):
+                continue
+            out.append(key)
+    return out
+
+
+def _sweep_plan(project_id: str, trade: str, opts: dict, schedule_marks: set, numbers: dict) -> tuple[dict, dict, list]:
+    """(condition id -> target sheets, the annotations doc, notes) for the marker-taught sweep. A condition is swept when
+    the estimator counted it by hand (kept count markers) on one of the trade's sheets and it is not a schedule mark
+    (those are counted by their tags). Its targets are the trade's other sheets of the same series (ED1xx teaches ED1xx,
+    E3xx teaches E3xx), of the same kind (demolition or new work), or all of them (sweep_sheets)."""
+    import marker_sweep
+    with _ANN_LOCK:
+        ann = _read_annotations(project_id)
+    pages = _trade_pages(project_id, trade, numbers)
+    notes = []
+    if opts["sweep_conditions"]:
+        conds = []
+        for ref in opts["sweep_conditions"]:
+            try:
+                conds.append(_resolve_condition(ann, str(ref))["id"])
+            except HTTPException as exc:
+                notes.append(f"sweep_conditions {ref!r}: {exc.detail}")
+    else:
+        conds = []
+        for c in ann.get("conditions") or []:
+            tag = str(c.get("finish_tag") or "").strip().upper()
+            if tag in schedule_marks:
+                continue
+            teach = marker_sweep.teaching_sheets(ann, c["id"])
+            if any(any(_same_sheet(t, p) for p in pages) for t in teach):
+                conds.append(c["id"])
+
+    def kind(key):
+        letters, _ = _sheet_series(numbers.get(key) or "")
+        return len(letters) >= 2 and letters.endswith("D")
+
+    plan = {}
+    for cid in conds:
+        teach = marker_sweep.teaching_sheets(ann, cid)
+        mode = opts["sweep_sheets"] if numbers else "all"
+        series = {_sheet_series(numbers.get(t) or "") for t in teach}
+        kinds = {kind(t) for t in teach}
+        targets = [p for p in pages if not any(_same_sheet(p, t) for t in teach) and (
+            mode == "all" or (mode == "same_series" and _sheet_series(numbers.get(p) or "") in series)
+            or (mode == "same_kind" and kind(p) in kinds))]
+        if targets:
+            plan[cid] = targets
+    total = len({t for v in plan.values() for t in v})
+    if total > TRADE_SWEEP_SHEETS:
+        keep = list(dict.fromkeys(t for v in plan.values() for t in v))[:TRADE_SWEEP_SHEETS]
+        plan = {c: [t for t in v if t in keep] for c, v in plan.items()}
+        notes.append(f"the marker sweep searched {TRADE_SWEEP_SHEETS} of {total} sheets; narrow sweep_conditions or "
+                     "sheet_ids and run again for the rest")
+    return plan, ann, notes
 
 
 def _trade_marks(project_id: str, trade: str) -> tuple[list[dict], list[dict]]:
@@ -12525,6 +12754,12 @@ def _trade_marks(project_id: str, trade: str) -> tuple[list[dict], list[dict]]:
         if not (by_title or by_columns) or trade_count.is_legend_table(t):
             continue
         schedules.append({"sheet": t.get("sheet"), "title": title or f"untitled schedule ({heads[:60]})", "table": i})
+        lines = _line_schedule_marks(t)
+        if lines is not None:      # the free reader's one-line rows: the mark is each row's first word
+            for mark, description in lines:
+                if mark not in marks:
+                    marks[mark] = {"mark": mark, "description": description[:160]}
+            continue
         for r in t.get("rows") or []:
             cells = {str(k).strip().upper(): str((v or {}).get("text") or "").strip() if isinstance(v, dict) else ""
                      for k, v in (r.get("cells") or {}).items()}
@@ -12537,7 +12772,40 @@ def _trade_marks(project_id: str, trade: str) -> tuple[list[dict], list[dict]]:
         text_marks, text_schedules = _trade_marks_from_text(project_id, pattern)
         if text_marks:
             return text_marks, schedules + text_schedules
-    return list(marks.values()), schedules
+    # a sheet number is never a fixture mark (a cover's drawing index can list a sheet such as "E-6 MOTOR SCHEDULE"
+    # right under the light fixture schedule's title, and the sheet number was read as a light)
+    numbers = {str(n).strip().upper() for n in _sheet_numbers_by_key(project_id).values()}
+    return [m for m in marks.values() if m["mark"] not in numbers], schedules
+
+
+_LINE_MARK = re.compile(r"^[A-Z]{1,3}\d{0,3}(?:[-.]\d{1,3})?[A-Z]?$")
+LINE_MARK_COLUMN = 0.003     # a row's mark starts in the schedule's mark column: its left edge within this of the others
+
+
+def _line_schedule_marks(t: dict) -> list[tuple[str, str]] | None:
+    """[(mark, description)] of a schedule the free reader read as whole lines (one column, no MARK / TYPE / TAG head),
+    else None. When each line of a schedule is one row, a wrapped description word on a line of its own (DIMMING,
+    say) is taken for a mark and the real marks (L1, L2-4, D) never are. A row is a mark when its first word reads as one (letters then digits, or one or two letters) and starts in
+    the mark column, the left edge the rows with numbered marks share; wrapped words start further right."""
+    if t.get("source") != "text_layer":
+        return None
+    heads = {str(k).strip().upper() for r in t.get("rows") or [] for k in (r.get("cells") or {})}
+    if len(heads) != 1 or heads & {"MARK", "TYPE", "TAG"}:
+        return None
+    rows = []
+    for r in t.get("rows") or []:
+        cell = next(iter((r.get("cells") or {}).values()), None) or {}
+        text, box = str(cell.get("text") or r.get("key") or ""), cell.get("bbox")
+        words = text.split()
+        mark = words[0].upper().rstrip(".,:;") if words else ""
+        if len(words) >= 2 and box and _LINE_MARK.match(mark) and (any(c.isdigit() for c in mark) or len(mark) <= 2):
+            rows.append((mark, " ".join(words[1:]), round(float(box[0]), 3), any(c.isdigit() for c in mark)))
+    import collections
+    lefts = collections.Counter(x for _, _, x, numbered in rows if numbered) or collections.Counter(x for *_, x, _ in rows)
+    if not lefts or (not any(r[3] for r in rows) and lefts.most_common(1)[0][1] < 3):
+        return []
+    column = lefts.most_common(1)[0][0]
+    return [(m, d) for m, d, x, _ in rows if abs(x - column) <= LINE_MARK_COLUMN]
 
 
 _ROW_MARK = re.compile(r"^[A-Z]{1,4}-\d{1,2}[A-Z]?$")
@@ -12805,56 +13073,92 @@ async def agent_trade_takeoff(project_id: str, body: TradeTakeoffBody, request: 
     if trade not in _TRADE_SCHEDULES:
         raise HTTPException(422, f"trade_takeoff counts {', '.join(sorted(_TRADE_SCHEDULES))}; for another trade read "
                                  "its schedule and call count_takeoff")
-    marks, schedules = await run_in_threadpool(_trade_marks, project_id, trade)
-    if not marks:
+    opts, custom = await run_in_threadpool(_trade_options, project_id, trade, body)
+    if opts["marks"]:
+        marks = list({m["mark"]: m for m in ({"mark": str(x["mark"]).strip().upper(), "description": x.get("description") or "",
+                                              "condition": x.get("condition") or ""} for x in opts["marks"])
+                      if m["mark"]}.values())
+        schedules = [{"sheet": None, "title": "marks given with the call"}]
+    else:
+        marks, schedules = await run_in_threadpool(_trade_marks, project_id, trade)
+    skip = {str(m).strip().upper() for m in opts["skip_marks"] or []}
+    marks = [m for m in marks if m["mark"] not in skip]
+    numbers = await run_in_threadpool(_sheet_numbers_by_key, project_id)       # "E101", not "part3.pdf#6"
+    plan, sweep_ann, sweep_notes = ({}, {}, [])
+    if opts["sweep"] == "auto" or opts["sweep_conditions"]:
+        plan, sweep_ann, sweep_notes = await run_in_threadpool(_sweep_plan, project_id, trade, opts,
+                                                                {m["mark"] for m in marks}, numbers)
+        if body.sheet_ids:
+            plan = {c: [t for t in v if any(_same_sheet(t, x) for x in body.sheet_ids)] for c, v in plan.items()}
+            plan = {c: v for c, v in plan.items() if v}
+    if not marks and not plan:
         return {"status": "no_schedule", "trade": trade, "proposed_count": 0,
-                "next": (f"No indexed {trade} fixture schedule with marks. Find the schedule (find_schedule / query_table), "
-                         "then call count_takeoff on each plan sheet with its marks.")}
-    sheets = await run_in_threadpool(_tagged_sheets, project_id, [m["mark"] for m in marks], trade)
-    # a schedule read off the sheet's text is not a table the tag scan knows to skip: its own rows are not fixtures
-    text_schedule_sheets = {s_["sheet"] for s_ in schedules if s_.get("table") is None}
-    sheets = [s_ for s_ in sheets if s_["sheet_id"] not in text_schedule_sheets]
-    # demolition plans tag the fixtures that come out; with a new-work plan tagging marks, they are not counted
-    demolition = [s["sheet_id"] for s in sheets if s.get("demolition")] if any(not s.get("demolition") for s in sheets) else []
-    sheets = [s for s in sheets if s["sheet_id"] not in demolition]
-    home = _sheet_per_mark(sheets)
-    by_sheet: dict = {}
-    for m in marks:
-        for h in home.get(m["mark"]) or []:
-            by_sheet.setdefault(h, []).append(m)
-    # A server-side call has no client operation id: without one the receipt key was "None:<sheet>" on every run, so a
-    # second run replayed the first one's stored result and wrote nothing (live 2026-10-18, run 2bea44).
+                **({"options_in_use": custom} if custom else {}),
+                "next": (f"No indexed {trade} fixture schedule with marks, and no count condition counted by hand to sweep. "
+                         "Read the schedule yourself (find_schedule / query_table / find_text, or get_sheet_image) and "
+                         "call trade_takeoff again with marks [{mark, description}] (save_options keeps them for this "
+                         "project), or call count_takeoff on each plan sheet with its marks.")}
     op = receipts.operation_id(request) or "trade-" + uuid.uuid4().hex
     per_sheet, totals, created = [], {}, []
     refused, errors, already = [], [], 0      # gathered from each sheet's count (_receipt)
-    skipped_sheets = list(by_sheet)[TRADE_TAKEOFF_SHEETS:]
-    for sheet_id, sheet_marks in list(by_sheet.items())[:TRADE_TAKEOFF_SHEETS]:
-        s = {"sheet_id": sheet_id}
-        await agent_open_sheet(project_id, OpenSheetBody(sheet_id=s["sheet_id"]), request)
-        res = await _count_takeoff_sheet(project_id, CountTakeoffBody(
-            sheet_id=s["sheet_id"], trade=trade, marks=[CountMark(**m) for m in sheet_marks]), request, u,
-            operation_id=f"{op}:{s['sheet_id']}")
-        per_sheet.append({"sheet_id": s["sheet_id"], "proposed": res["proposed_count"],
-                          "counts": {r["mark"]: r.get("count", r["tags"]) for r in res["counts"] if r["tags"]}})
-        created += res["conditions_created"]
-        refused += [{"sheet_id": s["sheet_id"], **r} for r in res.get("refused") or []]
-        errors += [{"sheet_id": s["sheet_id"], **e} for e in res.get("errors") or []]
-        already += int(res.get("already_on_canvas") or 0)
-        for r in res["counts"]:
-            totals[r["mark"]] = totals.get(r["mark"], 0) + r.get("count", r["tags"])
-    extras = await run_in_threadpool(_other_sheet_extras, project_id, sheets, home)
-    for mark, adds in extras.items():
-        totals[mark] = totals.get(mark, 0) + sum(n for _, n in adds)
-    rows = await run_in_threadpool(_schedule_rows_by_mark, project_id, [m["mark"] for m in marks],
-                                   [s["table"] for s in schedules if s.get("table") is not None])
-    numbers = await run_in_threadpool(_sheet_numbers_by_key, project_id)       # "E101", not "part3.pdf#6"
+    extras, rows, checks, demolition, skipped_sheets, sheets = {}, {}, [], [], [], []
+    cap = int(opts["max_sheets"])
+    if marks:
+        sheets = await run_in_threadpool(_tagged_sheets, project_id, [m["mark"] for m in marks], trade)
+        if body.sheet_ids:
+            sheets = [s_ for s_ in sheets if any(_same_sheet(s_["sheet_id"], x) for x in body.sheet_ids)]
+        # a schedule read off the sheet's text is not a table the tag scan knows to skip: its own rows are not fixtures
+        text_schedule_sheets = {s_["sheet"] for s_ in schedules if s_.get("table", 0) is None}
+        sheets = [s_ for s_ in sheets if s_["sheet_id"] not in text_schedule_sheets]
+        # demolition plans tag the fixtures that come out; with a new-work plan tagging marks, they are not counted
+        demolition = [s["sheet_id"] for s in sheets if s.get("demolition")] if any(not s.get("demolition") for s in sheets) else []
+        sheets = [s for s in sheets if s["sheet_id"] not in demolition]
+        by_sheet: dict = {}
+        if opts["tag_sheets"] == "add_up":
+            # a sheet that tags only one-letter marks (D, E, H) is reading note letters, not a lighting plan
+            sheets = [s_ for s_ in sheets if sum(n_ for m_, n_ in s_["by_mark"].items() if len(m_) > 1) >= 2]
+            home = {}
+            for s_ in sheets:
+                for m_ in s_["by_mark"]:
+                    home.setdefault(m_, []).append(s_["sheet_id"])
+        else:
+            home = _sheet_per_mark(sheets)
+        for m in marks:
+            for h in home.get(m["mark"]) or []:
+                by_sheet.setdefault(h, []).append(m)
+        # A server-side call has no client operation id: without one the receipt key was "None:<sheet>" on every run, so a
+        # second run replayed the first one's stored result and wrote nothing (live 2026-10-18, run 2bea44).
+        skipped_sheets = list(by_sheet)[cap:]
+        for sheet_id, sheet_marks in list(by_sheet.items())[:cap]:
+            s = {"sheet_id": sheet_id}
+            await agent_open_sheet(project_id, OpenSheetBody(sheet_id=s["sheet_id"]), request)
+            res = await _count_takeoff_sheet(project_id, CountTakeoffBody(
+                sheet_id=s["sheet_id"], trade=trade, marks=[CountMark(**m) for m in sheet_marks]), request, u,
+                operation_id=f"{op}:{s['sheet_id']}")
+            per_sheet.append({"sheet_id": s["sheet_id"], "proposed": res["proposed_count"],
+                              "counts": {r["mark"]: r.get("count", r["tags"]) for r in res["counts"] if r["tags"]},
+                              **({k: res[k] for k in ("untagged_fixtures", "tags_without_symbol") if res.get(k)})})
+            created += res["conditions_created"]
+            refused += [{"sheet_id": s["sheet_id"], **r} for r in res.get("refused") or []]
+            errors += [{"sheet_id": s["sheet_id"], **e} for e in res.get("errors") or []]
+            already += int(res.get("already_on_canvas") or 0)
+            for r in res["counts"]:
+                totals[r["mark"]] = totals.get(r["mark"], 0) + r.get("count", r["tags"])
+        if opts["tag_sheets"] == "best_per_area":
+            extras = await run_in_threadpool(_other_sheet_extras, project_id, sheets, home)
+        for mark, adds in extras.items():
+            totals[mark] = totals.get(mark, 0) + sum(n for _, n in adds)
+        rows = await run_in_threadpool(_schedule_rows_by_mark, project_id, [m["mark"] for m in marks],
+                                       [s["table"] for s in schedules if s.get("table") is not None])
     home_of: dict = {}
     for p in per_sheet:
         for m in p["counts"]:
             home_of[m] = ", ".join(x for x in (home_of.get(m), numbers.get(p["sheet_id"]) or p["sheet_id"]) if x)
     checks = _trade_checks(totals, rows, home_of)
     diffs = [c["says"] for c in checks]
-    n = sum(p["proposed"] for p in per_sheet)
+    swept, sweep_ids = (await _trade_marker_sweep(project_id, plan, sweep_ann, opts, numbers, request, u, op)
+                        if plan else ([], []))
+    n = sum(p["proposed"] for p in per_sheet) + len(sweep_ids)
     descriptions = {m["mark"]: (rows.get(m["mark"]) or {}).get("description") or m["description"] for m in marks}
     schedules = [{k: v for k, v in s.items() if k != "table"} for s in schedules]
     not_tagged = [m["mark"] for m in marks if not totals.get(m["mark"])]
@@ -12864,23 +13168,109 @@ async def agent_trade_takeoff(project_id: str, body: TradeTakeoffBody, request: 
               "why": "not tagged on any plan sheet counted; find it as an untagged symbol or confirm it is existing / by others"}
              for m in not_tagged]
     needs += [{"what": c["says"], "why": f"carried {c['carried']} ({c['trusted']})"} for c in checks]
-    needs += [{"what": f"{x} tags marks but was not counted", "why": f"trade_takeoff counts {TRADE_TAKEOFF_SHEETS} plan sheets per call; "
-              "use count_takeoff on it"} for x in skipped_sheets]
+    needs += [{"what": f"{numbers.get(x) or x} tags marks but was not counted",
+               "why": f"this call counts {cap} plan sheets (max_sheets, up to 16); call again with sheet_ids"}
+              for x in skipped_sheets]
+    needs += [{"what": note, "why": "marker sweep"} for note in sweep_notes]
+    nxt = (f"trade_takeoff placed {n} count marker(s) as pencil awaiting Accept on {len(per_sheet)} sheet(s)"
+           + (f", {len(sweep_ids)} of them found by symbols the estimator counted by hand (symbol_counts)" if sweep_ids else "")
+           + ". Report the totals per mark with the schedule's description, every schedule difference with the number it "
+           "carries and why (schedule_checks), and every needs_you row / marks_not_tagged "
+           "(a schedule row the plans never tag: say so; symbol_sweep only if it is drawn as an untagged symbol). "
+           "Do not count these again by hand.")
+    if opts["detail"] == "brief":
+        return _receipt(_trade_brief(trade, opts, custom, schedules, descriptions, totals, per_sheet, numbers, needs,
+                                     checks, not_tagged, demolition, extras, swept, n, already, nxt, created),
+                        refused, errors, "marker")
     return _receipt({"status": "done", "trade": trade, "needs_you": needs, "schedules": schedules,
             "marks": [m["mark"] for m in marks], **({"already_on_canvas": already} if already else {}),
             "descriptions": {m: d for m, d in descriptions.items() if d},
             "sheets": per_sheet, "totals": {m: c for m, c in totals.items() if c}, "proposed_count": n,
             "conditions_created": created, "marks_not_tagged": not_tagged,
+            **({"symbol_counts": swept, "symbol_count_shape_ids": sweep_ids} if swept else {}),
+            **({"options_in_use": custom} if custom else {}),
             **({"demolition_sheets_not_counted": [numbers.get(x) or x for x in demolition]} if demolition else {}),
             **({"also_tagged_elsewhere": [f"{m}: {n} more tagged only on {numbers.get(sh) or sh} (another plan of the same "
                                           "area, mapped by its room tags); counted, no marker placed"
                                           for m, adds in extras.items() for sh, n in adds]} if extras else {}),
             **({"schedule_differences": diffs, "schedule_checks": checks} if diffs else {}),
-            "next": (f"trade_takeoff placed {n} count marker(s) as pencil awaiting Accept on {len(per_sheet)} sheet(s). Report "
-                     "the totals per mark with the schedule's description, every schedule difference with the number it "
-                     "carries and why (schedule_checks), and every needs_you row / marks_not_tagged "
-                     "(a schedule row the plans never tag: say so; symbol_sweep only if it is drawn as an untagged symbol). "
-                     "Do not count these again by hand.")}, refused, errors, "marker")
+            "next": nxt}, refused, errors, "marker")
+
+
+def _trade_brief(trade, opts, custom, schedules, descriptions, totals, per_sheet, numbers, needs, checks, not_tagged,
+                 demolition, extras, swept, n, already, nxt, created) -> dict:
+    """The run's answer at its smallest, to keep Claude's token use low: sheet numbers for
+    keys, counts by sheet as one line each, only what needs the caller's judgement spelled out, no ids."""
+    name = lambda k: numbers.get(k) or k
+    looks = []
+
+    def at(rows):
+        return "; ".join(f"[{r['at_norm'][0]:.3f},{r['at_norm'][1]:.3f}]" for r in rows[:3]) + (" ..." if len(rows) > 3 else "")
+    for p in per_sheet:
+        groups: dict = {}
+        for row in p.get("untagged_fixtures") or []:
+            groups.setdefault(row.get("looks_like"), []).append(row)
+        for mark, rows in groups.items():
+            keys = sorted({str(k) for r in rows for k in r.get("nearby_keynotes") or []})
+            looks.append(f"{name(p['sheet_id'])}: {len(rows)} drawn like {mark} with no tag, not counted"
+                         + (f", near keynote {', '.join(keys[:4])}" if keys else "") + f" at {at(rows)}")
+        groups = {}
+        for row in p.get("tags_without_symbol") or []:
+            groups.setdefault(row.get("mark"), []).append(row)
+        for mark, rows in groups.items():
+            looks.append(f"{name(p['sheet_id'])}: {len(rows)} {mark} tag(s) counted with no symbol near them at {at(rows)}")
+    return {"status": "done", "trade": trade,
+            "schedule": "; ".join(s["title"] for s in schedules)[:200],
+            "totals": {m: c for m, c in totals.items() if c},
+            "descriptions": {m: d[:48] for m, d in descriptions.items() if d and totals.get(m)},
+            "by_sheet": {name(p["sheet_id"]): ", ".join(f"{m} {c}" for m, c in p["counts"].items()) for p in per_sheet},
+            **({"symbol_counts": [{"condition": r["condition"], "taught_by": r["taught_by"], "found": r["found"],
+                                   **({"withheld": r["withheld"]} if r.get("withheld") else {}),
+                                   **({"not_learned": r["not_learned"]} if r.get("not_learned") else {})}
+                                  for r in swept]} if swept else {}),
+            "needs_you": [x["what"] for x in needs][:40],
+            **({"look_at": looks[:30]} if looks else {}),
+            **({"marks_not_tagged": not_tagged} if not_tagged else {}),
+            **({"demolition_sheets_not_counted_by_tag": [name(x) for x in demolition]} if demolition else {}),
+            **({"schedule_checks": checks} if checks else {}),
+            **({"also_tagged_elsewhere": {m: sum(k for _, k in adds) for m, adds in extras.items()}} if extras else {}),
+            **({"already_on_canvas": already} if already else {}),
+            "proposed_count": n, "conditions_created": len(created),
+            **({"options_in_use": custom} if custom else {}),
+            "next": nxt + " Everything is pencil until the estimator Accepts it."}
+
+
+async def _trade_marker_sweep(project_id, plan, ann, opts, numbers, request, u, op) -> tuple[list, list]:
+    """Find, on the trade's other sheets, the symbols the estimator counted by hand (marker_sweep.sweep_set) and place
+    each find as a pencil count marker under its condition. Returns (one row per condition, shape ids)."""
+    import marker_sweep
+    res = await run_in_threadpool(marker_sweep.sweep_set, store.PROJECTS_DIR / project_id / "source", ann, plan,
+                                  opts["ink"])
+    conds = {c["id"]: c for c in ann.get("conditions") or []}
+    name = lambda k: numbers.get(k) or k
+    shapes, out = [], []
+    for cid, r in res.items():
+        found = {}
+        for sid, row in r["sheets"].items():
+            if row["matches"]:
+                found[name(sid)] = len(row["matches"])
+            for m in row["matches"]:
+                shapes.append({"sheet_id": sid, "condition_id": cid, "measure_role": "count", "verts_norm": [m["at_norm"]],
+                               "sweep": {"method": "symbol_sweep", "seed_sheet": r["taught_by"][0], "score": m["score"],
+                                         "rotation": 0, "mirrored": False}})
+        withheld = sum(len(row["withheld"]) for row in r["sheets"].values())
+        out.append({"condition": marker_sweep.condition_label(conds.get(cid) or {}, cid), "condition_id": cid,
+                    "taught_by": [name(t) for t in r["taught_by"]], "markers_taught": r["markers"],
+                    "found": found or "none", **({"withheld": withheld} if withheld else {}),
+                    **({"not_learned": r["unlearned"]} if r.get("unlearned") else {})})
+    ids = []
+    for sid in {sh["sheet_id"] for sh in shapes}:
+        await agent_open_sheet(project_id, OpenSheetBody(sheet_id=sid), request)
+    for i in range(0, len(shapes), 1000):
+        got = await _append_agent_shapes(project_id, shapes[i:i + 1000], request, u, cap=1000,
+                                         operation_id_override=f"{op}:sweep:{i}")
+        ids += got.get("shape_ids") or []
+    return out, ids
 
 
 def _framing_doors(project_id: str, sheet_id: str) -> list[dict]:
@@ -23501,14 +23891,16 @@ def sample_project_plan(_: None = Depends(require_auth)) -> dict:
 
 @app.get("/api/projects/{project_id}/canvas/export")
 def export_marked_set(project_id: str, request: Request, dark: bool = False,
-                      sheet: str | None = None, include_pencil: bool = False) -> Response:
+                      sheet: str | None = None, include_pencil: bool = False,
+                      format: Literal["marked", "bluebeam"] = "marked", schedule_sheet: str | None = None) -> Response:
     """Download the marked takeoff set: every sheet carrying canvas shapes or
     markups, drawn in condition colors with quantity labels, plus a legend page
     of per-condition totals and per-sheet quantities. A distribution artifact
     for PMs/estimators/GCs — geometry + quantities only, never dollars. The
     session user is stamped as "prepared by"; ?dark=1 renders the negative
     print (inverted sheets, dark legend). ?sheet=<key> exports the SINGLE-sheet
-    marked set (legend + that sheet only) — the tab drag-out's payload."""
+    marked set (legend + that sheet only) — the tab drag-out's payload. ?format=bluebeam writes the counts into a copy
+    of each plan file as native Bluebeam Revu Count markups instead (see _export_bluebeam)."""
     import canvas_export
 
     user = current_user(request)  # also the auth gate
@@ -23518,6 +23910,8 @@ def export_marked_set(project_id: str, request: Request, dark: bool = False,
     if record is None:
         raise HTTPException(status_code=404, detail="project not found")
     ann = _read_annotations(project_id)
+    if format == "bluebeam":
+        return _export_bluebeam(project_id, record, ann, sheet, include_pencil, schedule_sheet)
     if sheet:
         # One sheet's own ink only. Shapes drawn on a stitched composite carry the
         # STITCH's key, so a member sheet's single-sheet export deliberately
@@ -23582,6 +23976,45 @@ def export_marked_set(project_id: str, request: Request, dark: bool = False,
     import watermark
     pdf = watermark.stamp_pdf(pdf)                   # the OpenTakeoff mark on what leaves the app (owner 2026-11-21)
     return Response(content=pdf, media_type="application/pdf", headers=headers)
+
+
+def _export_bluebeam(project_id: str, record: dict, ann: dict, sheet: str | None, include_pencil: bool,
+                     schedule_sheet: str | None) -> Response:
+    """The marked set for an estimator who finishes in Bluebeam Revu: a copy of each plan file carrying count markers
+    (a zip when there are several), with one native Revu Count group per condition per page in the condition's color
+    and, on schedule_sheet, each condition's total in a callout beside its schedule row. Counts only (Revu measures its
+    own areas and lengths); the plan files are never changed. Logic in marker_sweep.bluebeam_export."""
+    import marker_sweep
+    import watermark
+    source = store.PROJECTS_DIR / project_id / "source"
+    data, ext, rep = marker_sweep.bluebeam_export(source, ann, include_pencil=include_pencil, sheet=sheet,
+                                                  schedule_sheet=schedule_sheet)
+    if data is None:
+        if rep["not_found"]:
+            raise HTTPException(status_code=409, detail="source sheets missing: " + ", ".join(rep["not_found"]))
+        raise HTTPException(status_code=409, detail=(
+            "no kept count markers to write" + (" on that sheet" if sheet else "") + " — the Bluebeam export carries "
+            "counts; Keep the proposals first" + ("" if include_pencil else " (pending proposals are left out)")))
+    if ext == ".pdf":
+        data = watermark.stamp_pdf(data)              # the OpenTakeoff mark on what leaves the app; markups untouched
+    stem = re.sub(r"[^\w \-.]+", "", record.get("name") or project_id).strip() or project_id
+    if sheet:
+        stem += " " + (re.sub(r"[^\w \-.]+", "", sheet.replace("#", " p")).strip() or "sheet")
+    headers = {"Content-Disposition": _content_disposition(f"{stem} - Bluebeam counts{ext}", plain_ok=True),
+               "X-Spline-Bluebeam-Markers": str(sum(f["markers"] for f in rep["files"])),
+               "X-Spline-Bluebeam-Groups": str(sum(f["count_groups"] for f in rep["files"]))}
+    for f in rep["files"]:
+        c = f.get("callouts") or {}
+        if c:
+            headers["X-Spline-Bluebeam-Callouts"] = str(len(c.get("placed") or {}))
+            if c.get("no_row_for"):
+                headers["X-Spline-Bluebeam-Not-In-Schedule"] = ", ".join(c["no_row_for"])[:900]
+    waiting = sum(1 for s in ann.get("shapes") or []
+                  if s.get("measure_role") == "count" and (s.get("origin") or {}).get("reviewed") is False)
+    headers["X-Spline-Excluded-Pending-Shapes"] = "0" if include_pencil else str(waiting)
+    if include_pencil and waiting:
+        headers["X-Spline-Unreviewed-Shapes"] = str(waiting)
+    return Response(content=data, media_type="application/pdf" if ext == ".pdf" else "application/zip", headers=headers)
 
 
 # ── DXF export (#316) — the takeoff as native CAD geometry ──────────────────
@@ -26415,16 +26848,20 @@ def _safe_rel(path: str) -> list[str] | None:
 async def import_bluebeam_markups(project_id: str, file: UploadFile = File(...), commit: bool = Form(False),
                                   on_conflict: str = Form("skip"), _: None = Depends(require_auth)) -> dict:
     """A Bluebeam Revu Markups List (CSV or Excel): one condition per Subject and measure kind, its summed quantity a
-    pencil build-up row the estimator accepts or rejects. Without `commit` it only says what it would import."""
+    pencil build-up row the estimator accepts or rejects. A marked-up PDF: its Count markups, placed on the plan sheet
+    as kept count markers when the PDF is one of the project's plan files (bluebeam_import.read_pdf). Without `commit`
+    it only says what it would import."""
     import bluebeam_import
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
-    data = await file.read(bluebeam_import.MAX_BYTES + 1)
+    is_pdf = (file.filename or "").lower().endswith(".pdf")
+    data = await file.read((bluebeam_import.MAX_PDF_BYTES if is_pdf else bluebeam_import.MAX_BYTES) + 1)
     def run():
         staged = bluebeam_import.read(data, file.filename or "markups.csv")
-        out = {k: v for k, v in staged.items() if k != "sha256"}
         bluebeam_import.mark_existing(project_id, staged)
-        out["conditions"] = [{k: v for k, v in c.items() if k != "total"} for c in staged["conditions"]]
+        out = {k: v for k, v in staged.items() if k != "sha256"}
+        out["conditions"] = [{**{k: v for k, v in c.items() if k not in ("total", "markers")},
+                              **({"markers": len(c["markers"])} if "markers" in c else {})} for c in staged["conditions"]]
         if commit:
             out["committed"] = bluebeam_import.commit(project_id, staged, file.filename or "",
                                                       "add" if on_conflict == "add" else "skip")

@@ -6,6 +6,8 @@
 // estimator's word. The quantity arrives as a "measured outside the app" line on each new condition (no shapes); a name
 // the project already has is never touched unless the estimator chooses to add it beside, as "<name> (Bluebeam)".
 // Afterwards a toast offers Undo, which removes exactly what that import added.
+// A Bluebeam-marked PDF is read for its Count markups: when it is one of the project's plans, every marker is placed on
+// its sheet as a kept count marker (the estimator's own counts, which the symbol sweep can learn from).
 import { useRef, useState } from "react";
 import { api } from "../api.js";
 import { toast } from "../lib/toast.js";
@@ -13,8 +15,8 @@ import { plural } from "../lib/vocabulary.js";
 import { tx, appLocale } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
 
-const ACCEPT = ".csv,.tsv,.txt,.xlsx,.xls,.ods";
-const NATIVE = /\.(ost|pdfx|bax|bpx|xfdf|ptx|job|otd|pdf)$/i;
+const ACCEPT = ".csv,.tsv,.txt,.xlsx,.xls,.ods,.pdf";
+const NATIVE = /\.(ost|pdfx|bax|bpx|xfdf|ptx|job|otd)$/i;
 const num = (n) => (Number(n) || 0).toLocaleString(appLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export default function ImportMarkupsDialog({ projectId, onClose, onImported }) {
@@ -67,6 +69,7 @@ export default function ImportMarkupsDialog({ projectId, onClose, onImported }) 
         style={{ width: 760, maxWidth: "100%", maxHeight: "90vh", overflow: "auto", padding: "14px 18px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "var(--shadow-pop)" }}>
         <h2 style={{ fontFamily: "var(--f-display)", fontSize: 16, margin: "0 0 8px" }}>{tx("Import from Bluebeam / PlanSwift / OST")}</h2>
         <p className="pw-small"><Tx k={"Choose a Bluebeam Revu <0>Markups List</0> (Markups > Summary) or a PlanSwift / On-Screen Takeoff <1>report</1> with Name, Qty and Unit columns, saved as CSV or Excel. Quantities arrive as <2>measured outside the app</2> lines; nothing is drawn on the canvas."} c={[<b />, <b />, <i />]} /></p>
+        <p className="pw-small">{tx("A marked-up PDF from Bluebeam works too: its Count markups come in as your own counts, placed where they sit when the PDF is one of this project's plans.")}</p>
         <div className="ot-row">
           <input ref={input} type="file" accept={ACCEPT} aria-label={tx("Markups List or takeoff report file")} onChange={(e) => pick(e.target.files?.[0])}
           />
@@ -100,6 +103,7 @@ export default function ImportMarkupsDialog({ projectId, onClose, onImported }) 
                 <summary>{plural(leftOut.length, "row")}{" "}{tx("left out")}</summary>
                 <ul className="pw-small">{leftOut.map((r) => <li key={r.row}>{tx("Row")}{" "}{r.row}{r.subject ? ` (${r.subject})` : ""}: {r.why}</li>)}</ul>
               </details>)}
+            {preview.plan && <p className="pw-small" data-testid="markups-import-plan">{tx("The markers will be placed on {{file}}.", { file: preview.plan.file })}</p>}
             {(preview.warnings || []).map((w) => <p key={w} className="pw-small">{w}</p>)}
             {conds.length === 0 && <p className="pw-note">{tx("No quantities were found in this file.")}</p>}
           </div>)}

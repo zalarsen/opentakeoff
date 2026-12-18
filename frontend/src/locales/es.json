@@ -11185,5 +11185,9 @@
  "Work": "Trabajo",
  "you aligned it by two points and it settled on the linework at the same size": "la alineaste por dos puntos y quedó sobre los trazos al mismo tamaño",
  "Your alignment was used here but not kept: {{why}}": "Tu alineación se usó aquí pero no se guardó: {{why}}",
- "Your two-point alignment, kept with the project{{by}} — Compare, the ledger and the carry use it.": "Tu alineación por dos puntos, guardada con el proyecto{{by}}: la usan Comparar, el registro y el traslado."
+ "Your two-point alignment, kept with the project{{by}} — Compare, the ledger and the carry use it.": "Tu alineación por dos puntos, guardada con el proyecto{{by}}: la usan Comparar, el registro y el traslado.",
+ "A copy of each plan with your kept counts as Bluebeam Revu Count markups, one group per condition in its color, editable in Revu. Several plan files download as a zip.": "Una copia de cada plano con sus conteos conservados como marcas de conteo (Count) de Bluebeam Revu, un grupo por condición en su color, editables en Revu. Varios archivos de planos se descargan como un zip.",
+ "A marked-up PDF from Bluebeam works too: its Count markups come in as your own counts, placed where they sit when the PDF is one of this project's plans.": "También sirve un PDF marcado en Bluebeam: sus marcas de conteo (Count) entran como sus propios conteos, colocados donde están cuando el PDF es uno de los planos de este proyecto.",
+ "Export counts for Bluebeam (PDF)": "Exportar conteos para Bluebeam (PDF)",
+ "The markers will be placed on {{file}}.": "Los marcadores se colocarán en {{file}}."
 }

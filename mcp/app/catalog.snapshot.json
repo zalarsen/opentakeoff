@@ -3007,7 +3007,7 @@
   },
   {
    "available": true,
-   "description": "THE count takeoff of ONE plan sheet in one call, for any trade whose schedule gives each fixture or device a MARK that the plan draws as a tag (plumbing P-1/P-1A, light fixtures A/AE/M01, equipment, devices, doors, FF&E). Pass the schedule's marks (with each row's description); every tag of those marks on the sheet gets a pencil count marker under a count condition of that mark, created from the documents when missing. Tags inside schedules and marks named in notes are not counted; a re-run adds only new ones. Make it your FIRST write on a count takeoff once you have the schedule's marks; call it once per plan sheet of the trade. Untagged symbols: symbol_sweep. Its read block gives the counts per mark: do not re-view the sheet to confirm them unless read.unresolved lists a mark. Keynote numbers mean different work on different sheets (demolition 1 = remove, new work 1 = install): give each mark the count condition it belongs to (condition: an existing id or tag, or a new name to make), and a region to count one plan of a sheet only. Keyed-notes legends and drawing titles are not counted.",
+   "description": "THE count takeoff of ONE plan sheet in one call, for any trade whose schedule gives each fixture or device a MARK that the plan draws as a tag (plumbing P-1/P-1A, light fixtures A/AE/M01, equipment, devices, doors, FF&E). Pass the schedule's marks (with each row's description); every tag of those marks on the sheet gets a pencil count marker under a count condition of that mark, created from the documents when missing. Tags inside schedules and marks named in notes are not counted; a re-run adds only new ones. Make it your FIRST write on a count takeoff once you have the schedule's marks; call it once per plan sheet of the trade. Untagged symbols: the result's untagged_fixtures lists fixtures drawn in a mark's own symbol with no tag beside them (with the keynotes next to them) and tags_without_symbol the tags with no fixture near them \u2014 checks, not counts; add what is this work with symbol_sweep. Its read block gives the counts per mark: do not re-view the sheet to confirm them unless read.unresolved lists a mark. Keynote numbers mean different work on different sheets (demolition 1 = remove, new work 1 = install): give each mark the count condition it belongs to (condition: an existing id or tag, or a new name to make), and a region to count one plan of a sheet only. Keyed-notes legends and drawing titles are not counted.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -3337,10 +3337,115 @@
   },
   {
    "available": true,
-   "description": "THE whole count takeoff of a fixture trade in ONE call: plumbing (plumbing fixture schedule), electrical / lighting (light fixture schedule), mechanical (air devices). The server reads the trade's schedule from the plan index, finds every plan sheet that tags its marks, opens them and places a pencil count marker on every tag, one condition per mark, and checks the totals against the schedule's QTY. Make it your FIRST call for those trades; then report totals, schedule_differences and marks_not_tagged. status no_schedule: read the schedule and use count_takeoff per sheet. The result already carries the schedules, marks and per-sheet counts it read: do not re-find the schedule or re-view the sheets unless read.unresolved lists something.",
+   "description": "THE whole count takeoff of a fixture trade in ONE call: plumbing (plumbing fixture schedule), electrical / lighting (light fixture schedule), mechanical (air devices). The server reads the trade's schedule from the plan index, finds every plan sheet that tags its marks, opens them and places a pencil count marker on every tag, one condition per mark, and checks the totals against the schedule's QTY. Electrical also sweeps every count condition the estimator counted by hand (demolition lights and devices, receptacles, fire alarm, junction boxes: kept markers on one sheet) onto the trade's other sheets of the same series, and answers brief: totals, by_sheet, symbol_counts, needs_you and look_at (fixtures drawn with no tag, tags with no symbol: the only places your judgement is needed). Make it your FIRST call for those trades; then report totals, schedule differences, symbol_counts and marks_not_tagged. status no_schedule: read the schedule yourself and call again with marks. The result already carries the schedules, marks and per-sheet counts it read: do not re-find the schedule or re-view the sheets unless read.unresolved or look_at lists something. Options (each optional; save_options keeps the ones sent as this project's defaults, clear_options drops them; options_in_use shows what differs from the defaults).",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
+     "clear_options": {
+      "description": "drop this project's saved options for the trade",
+      "type": "boolean"
+     },
+     "detail": {
+      "description": "brief (electrical default): sheet numbers, no ids; full: every list and id",
+      "enum": [
+       "brief",
+       "full"
+      ],
+      "type": "string"
+     },
+     "ink": {
+      "description": "dark (default) or grey: half-tone linework, existing to remain",
+      "enum": [
+       "dark",
+       "grey"
+      ],
+      "type": "string"
+     },
+     "marks": {
+      "description": "the marks to count when you read the schedule yourself (the reader found none, or the wrong ones)",
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "condition": {
+         "description": "an existing count condition (id or tag) the mark's markers go to",
+         "type": "string"
+        },
+        "description": {
+         "maxLength": 160,
+         "type": "string"
+        },
+        "mark": {
+         "maxLength": 24,
+         "type": "string"
+        }
+       },
+       "required": [
+        "mark"
+       ],
+       "type": "object"
+      },
+      "maxItems": 120,
+      "type": "array"
+     },
+     "max_sheets": {
+      "description": "plan sheets counted by tag per call (default 8 electrical, 4 others)",
+      "maximum": 16,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "save_options": {
+      "description": "keep the options sent as this project's defaults",
+      "type": "boolean"
+     },
+     "sheet_ids": {
+      "description": "count only these sheets (this call; never saved)",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 40,
+      "type": "array"
+     },
+     "skip_marks": {
+      "description": "marks left out: existing to remain, by others, owner furnished",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 120,
+      "type": "array"
+     },
+     "sweep": {
+      "description": "auto (electrical default): find the symbols of every count condition counted by hand on the trade's other sheets",
+      "enum": [
+       "auto",
+       "off"
+      ],
+      "type": "string"
+     },
+     "sweep_conditions": {
+      "description": "the count conditions to sweep (id or name), instead of every one counted by hand",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 40,
+      "type": "array"
+     },
+     "sweep_sheets": {
+      "description": "where a hand-counted condition is searched: same_series (default: ED1xx teaches ED1xx, E3xx teaches E3xx), same_kind (demolition or new work), all",
+      "enum": [
+       "same_series",
+       "same_kind",
+       "all"
+      ],
+      "type": "string"
+     },
+     "tag_sheets": {
+      "description": "add_up (electrical default): every plan sheet that tags a mark adds its tags; best_per_area: a mark is counted once per floor, from the sheet that tags it most (plans that retag one floor's fixtures)",
+      "enum": [
+       "add_up",
+       "best_per_area"
+      ],
+      "type": "string"
+     },
      "trade": {
       "enum": [
        "plumbing",
@@ -6231,9 +6336,21 @@
       "description": "negative print (inverted sheets); default false",
       "type": "boolean"
      },
+     "format": {
+      "description": "'marked' (default) = the marked set above. 'bluebeam' = for an estimator who finishes in Bluebeam Revu: a copy of each plan file (a zip when there are several) with the canvas's counts as native Revu Count markups, one group per condition per page in the condition's color, editable and totalled in Revu's Markups List. Counts only; the plan files themselves are never changed",
+      "enum": [
+       "marked",
+       "bluebeam"
+      ],
+      "type": "string"
+     },
      "include_pencil": {
       "description": "headless use only, where nobody can Keep: also draw the pending (pencil) shapes; the legend and the result say they are not reviewed. Default false: kept work only, as the Export menu prints",
       "type": "boolean"
+     },
+     "schedule_sheet": {
+      "description": "with format 'bluebeam': the sheet key of the fixture/device schedule; each count condition's total is written in a callout beside the schedule row that carries its tag (a tag the schedule lacks is listed in the result, not placed)",
+      "type": "string"
      },
      "sheet": {
       "description": "sheet key (\"plan.pdf#2\"); omit for every sheet with takeoff",
@@ -6514,7 +6631,7 @@
   },
   {
    "available": true,
-   "description": "Analyze the drawing and return compact scoped candidate IDs with quantity previews and coverage. Geometry stays on the server. Inspect IDs with get_candidate_image; propose selected IDs using propose_candidates. No proposal is made by this analysis. COUNT A REPEATED PLAN SYMBOL \u2014 corner guards, floor boxes, drains, door tags, transition markers \u2014 from ONE example, with the canvas's own symbol-sweep engine (vector fingerprint + geometric scoring; no ML, no vision).  Bounded analysis returns partial candidates, coverage and a specific reason when it stops. Marquee a complete legend symbol or user-picked example, then count unresolved instances manually. Allow at most one retry per identical input; do not repeat a timed-out analysis.",
+   "description": "Analyze the drawing and return compact scoped candidate IDs with quantity previews and coverage. Geometry stays on the server. Inspect IDs with get_candidate_image; propose selected IDs using propose_candidates. No proposal is made by this analysis. COUNT A REPEATED PLAN SYMBOL \u2014 corner guards, floor boxes, drains, door tags, transition markers, light fixtures, demolished devices \u2014 from ONE example (or from a count condition's kept markers: seed.condition), with the canvas's own symbol-sweep engine (vector fingerprint + geometric scoring; no ML, no vision).  Bounded analysis returns partial candidates, coverage and a specific reason when it stops. Marquee a complete legend symbol or user-picked example, then count unresolved instances manually. Allow at most one retry per identical input; do not repeat a timed-out analysis.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -6602,6 +6719,18 @@
      "seed": {
       "additionalProperties": false,
       "properties": {
+       "condition": {
+        "description": "instead of rect/point: a count condition (id or tag/name) whose KEPT count markers teach the symbol \u2014 every marker names the shape under it, on every sheet it sits on (teach_sheet_ids to choose). The way to count demolition: count one demo plan by hand (or import the estimator's Bluebeam counts), then sweep the other demo plans. Shapes of the other count conditions on those sheets are learned too, so a device is never counted as a light. Matches a marker already sits on come back as already_marked, not again",
+        "type": "string"
+       },
+       "ink": {
+        "description": "with condition: 'dark' (default) = full-tone linework, the usual demolition and new work; 'grey' = half-tone (existing to remain)",
+        "enum": [
+         "dark",
+         "grey"
+        ],
+        "type": "string"
+       },
        "point": {
         "description": "[x,y] page fractions ON the symbol's linework \u2014 click-to-seed: the connected ink cluster under it becomes the seed",
         "items": {
@@ -6622,6 +6751,14 @@
         },
         "maxItems": 4,
         "minItems": 4,
+        "type": "array"
+       },
+       "teach_sheet_ids": {
+        "description": "with condition: the sheets whose markers teach (default: every sheet the condition has kept markers on)",
+        "items": {
+         "type": "string"
+        },
+        "maxItems": 12,
         "type": "array"
        }
       },
@@ -6796,6 +6933,18 @@
      "seed": {
       "additionalProperties": false,
       "properties": {
+       "condition": {
+        "description": "instead of rect/point: a count condition (id or tag/name) whose KEPT count markers teach the symbol \u2014 every marker names the shape under it, on every sheet it sits on (teach_sheet_ids to choose). The way to count demolition: count one demo plan by hand (or import the estimator's Bluebeam counts), then sweep the other demo plans. Shapes of the other count conditions on those sheets are learned too, so a device is never counted as a light. Matches a marker already sits on come back as already_marked, not again",
+        "type": "string"
+       },
+       "ink": {
+        "description": "with condition: 'dark' (default) = full-tone linework, the usual demolition and new work; 'grey' = half-tone (existing to remain)",
+        "enum": [
+         "dark",
+         "grey"
+        ],
+        "type": "string"
+       },
        "point": {
         "description": "[x,y] page fractions ON the symbol's linework \u2014 click-to-seed: the connected ink cluster under it becomes the seed",
         "items": {
@@ -6816,6 +6965,14 @@
         },
         "maxItems": 4,
         "minItems": 4,
+        "type": "array"
+       },
+       "teach_sheet_ids": {
+        "description": "with condition: the sheets whose markers teach (default: every sheet the condition has kept markers on)",
+        "items": {
+         "type": "string"
+        },
+        "maxItems": 12,
         "type": "array"
        }
       },

@@ -13,6 +13,13 @@ quantity; no shape is drawn. A markup with status Rejected or Cancelled is left 
 added, and a condition the project already has (same tag) is never touched: it is listed, and added as a new "<tag>
 (Bluebeam)" condition only when the person asks (``on_conflict="add"``).
 PlanSwift and On-Screen Takeoff quantity reports with Name, Qty and Unit columns go through the same reader.
+
+A marked-up PDF (the estimator's Revu set itself) is read too, for its Count markups (marker_sweep.pdf_count_markups):
+one count condition per Subject. When the PDF is one of the project's own plan files (same SHA-256, or the same file
+name and page count: the set uploaded before it was marked up), every marker is placed on the canvas where it sits in
+Revu, as kept count markers under that condition, so the counts are the estimator's own and symbol_sweep can learn from
+them (demolition). Otherwise its totals come in as manual quantities, as a Markups List's do. Revu areas and lengths in
+a PDF are not read (export them as a Markups List).
 """
 from __future__ import annotations
 
@@ -24,8 +31,10 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from fractions import Fraction
 
 MAX_BYTES = 10 * 1024 * 1024
+MAX_PDF_BYTES = 300 * 1024 * 1024
 MAX_ROWS = 20000
 METHOD = "bluebeam_markups_import_v1"
+PDF_METHOD = "bluebeam_pdf_counts_import_v1"
 
 _NORM = lambda s: re.sub(r"[^a-z0-9]", "", str(s or "").lower())   # noqa: E731
 COLUMNS = {
@@ -154,6 +163,8 @@ def read(data: bytes, filename: str) -> dict:
     """The staged import: {"conditions": [...], "left_out": [...], "warnings": [...], "rows": n}. Writes nothing."""
     import company_library as lib
     import costbook_imports as imports
+    if data[:5] == b"%PDF-" or str(filename or "").lower().endswith(".pdf"):
+        return read_pdf(data, filename)
     if len(data) > MAX_BYTES:
         raise BluebeamError("the Markups List is larger than 10 MB")
     try:
@@ -168,8 +179,8 @@ def read(data: bytes, filename: str) -> dict:
         raise BluebeamError(
             "this is not a Bluebeam Markups List or a quantity report: it needs a Subject column and at least one of "
             "Length, Area, Count or Measurement (Revu: Markups List > Summary, as CSV or Excel), or Name, Qty and Unit "
-            "columns (PlanSwift or On-Screen Takeoff report exported as CSV or Excel). Project files (.pdf, .bax, .xfdf, "
-            ".ost, .ptx) are not opened here: export a CSV from the product.")
+            "columns (PlanSwift or On-Screen Takeoff report exported as CSV or Excel). A marked-up PDF is read for its "
+            "Count markups; project files (.bax, .xfdf, .ost, .ptx) are not opened here: export a CSV from the product.")
     groups: "OrderedDict[tuple, dict]" = OrderedDict()
     left_out, warnings = [], list(table.warnings)
     ignored = sorted({_IGNORED_MEASURES[_NORM(h)] for h in table.headers if _NORM(h) in _IGNORED_MEASURES})
@@ -236,6 +247,71 @@ def read(data: bytes, filename: str) -> dict:
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def read_pdf(data: bytes, filename: str) -> dict:
+    """A marked-up PDF: its Revu Count markups as count conditions, each with its markers (page, at_norm) kept for
+    placement. Writes nothing."""
+    import os
+    import tempfile
+    import marker_sweep
+    if len(data) > MAX_PDF_BYTES:
+        raise BluebeamError("the PDF is larger than 300 MB")
+    if data[:5] != b"%PDF-":
+        raise BluebeamError("this file is not a PDF")
+    fd, tmp = tempfile.mkstemp(suffix=".pdf")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        try:
+            found = marker_sweep.pdf_count_markups(tmp)
+            pages = _pdf_pages(tmp)
+        except Exception as err:   # noqa: BLE001 - a damaged PDF is the person's file, said plainly
+            raise BluebeamError(f"the PDF could not be read ({type(err).__name__})")
+    finally:
+        os.unlink(tmp)
+    if not found:
+        raise BluebeamError("this PDF has no Bluebeam Count markups (Revu areas and lengths in a PDF are not read: "
+                            "export the Markups List as CSV for those)")
+    groups: "OrderedDict[str, dict]" = OrderedDict()
+    for row in found:
+        g = groups.setdefault(row["subject"] or "Unnamed count", {
+            "subject": row["subject"] or "Unnamed count", "measure_kind": "count", "rows": 0, "pages": [], "layers": [],
+            "colors": [], "source_rows": [], "by_page": [], "markers": [], "authors": []})
+        g["rows"] += len(row["at_norm"])
+        g["pages"].append(f"p{row['page']}")
+        g["by_page"].append({"page": f"p{row['page']}", "quantity": float(len(row["at_norm"]))})
+        g["markers"] += [{"page": row["page"], "at_norm": p} for p in row["at_norm"]]
+        g["authors"] = sorted(set(g["authors"]) | set(row["authors"]))
+    out = [{**g, "unit": "ea", "quantity": float(g["rows"]), "total": f"{g['rows']:.2f}"} for g in groups.values()]
+    return {"conditions": out, "left_out": [], "warnings": [], "rows": sum(g["rows"] for g in out),
+            "sha256": hashlib.sha256(data).hexdigest(), "pdf": {"pages": pages, "filename": filename}}
+
+
+def _pdf_pages(path) -> int:
+    import pdfdoc
+    doc = pdfdoc.open_pdf(str(path))
+    try:
+        return len(doc)
+    finally:
+        doc.close()
+
+
+def plan_match(project_id: str, staged: dict) -> dict | None:
+    """The project plan file a marked-up PDF is: same SHA-256, else the same file name and page count (the set uploaded
+    before it was marked up). None when there is none or the import is not a PDF."""
+    import store
+    pdf = staged.get("pdf")
+    if not pdf:
+        return None
+    files = [f for f in (store.get_project(project_id) or {}).get("source_files") or [] if isinstance(f, dict)]
+    same = next((f for f in files if f.get("sha256") == staged["sha256"]), None)
+    if same:
+        return {"file": same["name"], "by": "identical file"}
+    name = str(pdf.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    same = next((f for f in files if str(f.get("name") or "").lower() == name and int(f.get("pages") or 0) == pdf["pages"]),
+                None)
+    return {"file": same["name"], "by": "same file name and page count"} if same else None
+
+
 def _hex(color: str) -> str | None:
     m = re.fullmatch(r"#?([0-9a-fA-F]{6})", (color or "").strip())
     return "#" + m.group(1).lower() if m else None
@@ -248,22 +324,58 @@ def mark_existing(project_id: str, staged: dict) -> None:
             if isinstance(c, dict)}
     for g in staged["conditions"]:
         g["exists"] = g["subject"].strip().lower() in tags
+    if staged.get("pdf"):
+        staged["plan"] = plan_match(project_id, staged)
+        if staged["plan"] is None:
+            staged["warnings"].append("This PDF is not one of the project's plan files, so its counts come in as quantities "
+                                      "only, with no markers on the sheets. Upload it as a plan first to place them.")
 
 
 def commit(project_id: str, staged: dict, filename: str = "", on_conflict: str = "skip") -> dict:
     """Write the staged conditions onto the project's takeoff canvas as one undoable import (``import_id``). A second
     import of the same file adds nothing; a tag the project already has is skipped unless ``on_conflict == "add"``, which
-    adds it as "<tag> (Bluebeam)". Existing conditions are never edited."""
+    adds it as "<tag> (Bluebeam)". Existing conditions are never edited. A marked-up PDF of one of the project's plans
+    is the exception: its markers of a tag the project already counts join that condition as kept markers (the same
+    item, counted by hand), with nothing else about the condition changed."""
+    import uuid
     import main
     from project_lock import project_write_lock
     ts = datetime.now(timezone.utc).isoformat()
     import_id = "bbi-" + hashlib.sha1(f"{staged['sha256']}|{ts}".encode()).hexdigest()[:10]
     added, skipped = [], []
+    plan = plan_match(project_id, staged) if staged.get("pdf") else None
+    keys = {}
+    if plan:
+        # the sheets the markers sit on are put on the canvas first (unscaled, as opening them would)
+        for g in staged["conditions"]:
+            for m in g.get("markers") or []:
+                keys[m["page"]] = plan["file"] if m["page"] == 1 else f"{plan['file']}#{m['page']}"
+        main._register_source_sheets(project_id, sorted(set(keys.values())))
+    placed = 0
     with project_write_lock(project_id), main._ANN_LOCK:
         ann = main._read_annotations(project_id)
         conditions = ann.setdefault("conditions", [])
         have = {c.get("id") for c in conditions if isinstance(c, dict)}
         tags = {str(c.get("finish_tag") or "").strip().lower() for c in conditions if isinstance(c, dict)}
+        by_tag = {str(c.get("finish_tag") or "").strip().lower(): c for c in conditions
+                  if isinstance(c, dict) and c.get("measure_kind") == "count"}
+        from_file = {sh.get("condition_id") for sh in ann.get("shapes") or [] if isinstance(sh, dict)
+                     and (sh.get("origin") or {}).get("file_sha256") == staged["sha256"]}
+        joined = []
+
+        def place(g, cid):
+            n = 0
+            for m in g["markers"]:
+                ts36 = format(int(datetime.now(timezone.utc).timestamp() * 1000), "x")
+                ann.setdefault("shapes", []).append({
+                    "id": f"shp-{ts36}-{uuid.uuid4().hex}", "gid": str(uuid.uuid4()),
+                    "sheet_id": keys[m["page"]], "condition_id": cid, "measure_role": "count",
+                    "verts_norm": [list(m["at_norm"])], "computed": {"count": 1},
+                    "origin": {"method": PDF_METHOD, "reviewed": True, "import_id": import_id, "ts": ts,
+                               "file_sha256": staged["sha256"],
+                               **({"author": g["authors"][0]} if len(g.get("authors") or []) == 1 else {})}})
+                n += 1
+            return n
         for g in staged["conditions"]:
             seed = f"{staged['sha256']}|{g['subject']}|{g['measure_kind']}"
             cid = "bb-" + hashlib.sha1(seed.encode()).hexdigest()[:10]
@@ -271,12 +383,34 @@ def commit(project_id: str, staged: dict, filename: str = "", on_conflict: str =
                 skipped.append({"subject": g["subject"], "why": "already imported from this file"})
                 continue
             tag = g["subject"][:60]
+            same = by_tag.get(tag.strip().lower())
+            if plan and g.get("markers") and same and on_conflict != "add":
+                if same.get("id") in from_file:
+                    skipped.append({"subject": g["subject"], "why": "already imported from this file"})
+                    continue
+                n = place(g, same["id"])
+                placed += n
+                joined.append({"id": same["id"], "subject": same.get("finish_tag") or tag, "placed": n})
+                continue
             if tag.strip().lower() in tags:
                 if on_conflict != "add":
                     skipped.append({"subject": g["subject"], "why": "the project already has a condition with this name; not changed"})
                     continue
                 tag = f"{tag[:48]} (Bluebeam)"
             pages = ", ".join(f"{p['page']}: {p['quantity']:g} {g['unit']}" for p in g["by_page"])
+            if plan and g.get("markers"):
+                # the estimator's own markers, placed where they sit in Revu: the count is the canvas's, no manual row
+                cond = {"id": cid, "finish_tag": tag, "name": tag[:80], "trade": "general", "measure_kind": "count",
+                        "source": "bluebeam_markups", "import_id": import_id,
+                        "notes": f"Counted in Bluebeam ({filename or plan['file']}): {g['rows']} marker(s) [{pages}], "
+                                 f"placed on {plan['file']}."}
+                placed += place(g, cid)
+                conditions.append(cond)
+                tags.add(tag.strip().lower())
+                by_tag[tag.strip().lower()] = cond          # "Switch" and "switch" in one file are one count
+                added.append({"id": cid, "subject": tag, "unit": "ea", "quantity": g["quantity"], "by_page": g["by_page"],
+                              "placed": len(g["markers"])})
+                continue
             cond = {"id": cid, "finish_tag": tag, "name": tag[:80], "trade": "general",
                     "measure_kind": g["measure_kind"], "source": "bluebeam_markups", "import_id": import_id,
                     "notes": f"Measured outside the app (Bluebeam Markups List {filename or ''}): {g['rows']} markup(s) "
@@ -293,8 +427,9 @@ def commit(project_id: str, staged: dict, filename: str = "", on_conflict: str =
             conditions.append(cond)
             tags.add(tag.strip().lower())
             added.append({"id": cid, "subject": tag, "unit": g["unit"], "quantity": g["quantity"], "by_page": g["by_page"]})
-        rev = main._write_annotations(project_id, ann) if added else ann.get("rev")
-    return {"import_id": import_id if added else None, "added": added, "skipped": skipped, "rev": rev}
+        rev = main._write_annotations(project_id, ann) if added or joined else ann.get("rev")
+    return {"import_id": import_id if added or joined else None, "added": added, "skipped": skipped, "rev": rev,
+            **({"placed_markers": placed, "plan_file": plan["file"], "joined": joined} if plan else {})}
 
 
 def undo(project_id: str, import_id: str) -> dict:
@@ -304,12 +439,18 @@ def undo(project_id: str, import_id: str) -> dict:
     from project_lock import project_write_lock
     with project_write_lock(project_id), main._ANN_LOCK:
         ann = main._read_annotations(project_id)
-        used = {s.get("condition_id") for s in ann.get("shapes") or [] if isinstance(s, dict)}
+        ours = lambda sh: isinstance(sh, dict) and (sh.get("origin") or {}).get("import_id") == import_id   # noqa: E731
+        markers = sum(1 for sh in ann.get("shapes") or [] if ours(sh))
+        used = {sh.get("condition_id") for sh in ann.get("shapes") or [] if isinstance(sh, dict) and not ours(sh)}
         mine = [c for c in ann.get("conditions") or [] if isinstance(c, dict) and c.get("import_id") == import_id]
-        if not mine:
+        if not mine and not markers:
             raise BluebeamError("no such import on this project")
         keep = [c for c in mine if c.get("id") in used]
         drop = {c["id"] for c in mine} - {c["id"] for c in keep}
+        # the markers it placed go with it; markers a person added to its conditions since stay, with their condition
+        gone = [sh for sh in ann.get("shapes") or [] if ours(sh)]
+        ann["shapes"] = [sh for sh in ann.get("shapes") or [] if not ours(sh)]
         ann["conditions"] = [c for c in ann["conditions"] if not (isinstance(c, dict) and c.get("id") in drop)]
-        rev = main._write_annotations(project_id, ann) if drop else ann.get("rev")
-    return {"removed": sorted(drop), "kept_in_use": [c["id"] for c in keep], "rev": rev}
+        rev = main._write_annotations(project_id, ann) if drop or gone else ann.get("rev")
+    return {"removed": sorted(drop), "kept_in_use": [c["id"] for c in keep], "rev": rev,
+            **({"markers_removed": len(gone)} if markers else {})}

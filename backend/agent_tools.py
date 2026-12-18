@@ -213,6 +213,16 @@ _SWEEP_PROPS = {
         "rect": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 1},
                  "description": "[x0,y0,x1,y1] page fractions TIGHT around ONE whole symbol instance — segments crossing the edge are not the symbol"},
         "point": {**_PT, "description": "[x,y] page fractions ON the symbol's linework — click-to-seed: the connected ink cluster under it becomes the seed"},
+        "condition": {"type": "string", "description": (
+            "instead of rect/point: a count condition (id or tag/name) whose KEPT count markers teach the symbol — every "
+            "marker names the shape under it, on every sheet it sits on (teach_sheet_ids to choose). The way to count "
+            "demolition: count one demo plan by hand (or import the estimator's Bluebeam counts), then sweep the other "
+            "demo plans. Shapes of the other count conditions on those sheets are learned too, so a device is never "
+            "counted as a light. Matches a marker already sits on come back as already_marked, not again")},
+        "teach_sheet_ids": {"type": "array", "maxItems": 12, "items": {"type": "string"},
+                            "description": "with condition: the sheets whose markers teach (default: every sheet the condition has kept markers on)"},
+        "ink": {"type": "string", "enum": ["dark", "grey"],
+                "description": "with condition: 'dark' (default) = full-tone linework, the usual demolition and new work; 'grey' = half-tone (existing to remain)"},
     }),
     "scope": {"type": "string", "enum": ["sheet", "all"],
               "description": "'sheet' (default) = the seed's sheet; 'all' = every sheet of the project's source PDFs, superseded revisions skipped"},
@@ -1366,7 +1376,9 @@ TOOLS: list[dict[str, Any]] = [
                         "marks on the sheet gets a pencil count marker under a count condition of that mark, created from the "
                         "documents when missing. Tags inside schedules and marks named in notes are not counted; a re-run "
                         "adds only new ones. Make it your FIRST write on a count takeoff once you have the schedule's marks; "
-                        "call it once per plan sheet of the trade. Untagged symbols: symbol_sweep. Its read block gives the counts "
+                        "call it once per plan sheet of the trade. Untagged symbols: the result's untagged_fixtures lists fixtures drawn in "
+                        "a mark's own symbol with no tag beside them (with the keynotes next to them) and tags_without_symbol "
+                        "the tags with no fixture near them — checks, not counts; add what is this work with symbol_sweep. Its read block gives the counts "
                         "per mark: do not re-view the sheet to confirm them unless read.unresolved lists a mark. Keynote numbers "
                         "mean different work on different sheets (demolition 1 = remove, new work 1 = install): give each mark "
                         "the count condition it belongs to (condition: an existing id or tag, or a new name to make), and a region to count one plan of "
@@ -1513,13 +1525,52 @@ TOOLS: list[dict[str, Any]] = [
                         "/ lighting (light fixture schedule), mechanical (air devices). The server reads the trade's schedule "
                         "from the plan index, finds every plan sheet that tags its marks, opens them and places a pencil count "
                         "marker on every tag, one condition per mark, and checks the totals against the schedule's QTY. "
-                        "Make it your FIRST call for those trades; then report totals, schedule_differences and "
-                        "marks_not_tagged. status no_schedule: read the schedule and use count_takeoff per sheet. The result "
-                        "already carries the schedules, marks and per-sheet counts it read: do not re-find the schedule or "
-                        "re-view the sheets unless read.unresolved lists something."),
-        "input_schema": _obj({"trade": {"type": "string", "enum": ["plumbing", "electrical", "lighting", "mechanical"]}}, ["trade"]),
+                        "Electrical also sweeps every count condition the estimator counted by hand (demolition lights and "
+                        "devices, receptacles, fire alarm, junction boxes: kept markers on one sheet) onto the trade's other "
+                        "sheets of the same series, and answers brief: totals, by_sheet, symbol_counts, needs_you and "
+                        "look_at (fixtures drawn with no tag, tags with no symbol: the only places your judgement is "
+                        "needed). Make it your FIRST call for those trades; then report totals, schedule differences, "
+                        "symbol_counts and marks_not_tagged. status no_schedule: read the schedule yourself and call again "
+                        "with marks. The result already carries the schedules, marks and per-sheet counts it read: do not "
+                        "re-find the schedule or re-view the sheets unless read.unresolved or look_at lists something. "
+                        "Options (each optional; save_options keeps the ones sent as this project's defaults, "
+                        "clear_options drops them; options_in_use shows what differs from the defaults)."),
+        "input_schema": _obj({
+            "trade": {"type": "string", "enum": ["plumbing", "electrical", "lighting", "mechanical"]},
+            "marks": {"type": "array", "maxItems": 120, "description": "the marks to count when you read the schedule "
+                      "yourself (the reader found none, or the wrong ones)",
+                      "items": _obj({"mark": {"type": "string", "maxLength": 24},
+                                     "description": {"type": "string", "maxLength": 160},
+                                     "condition": {"type": "string", "description": "an existing count condition (id or "
+                                                   "tag) the mark's markers go to"}}, ["mark"])},
+            "skip_marks": {"type": "array", "items": {"type": "string"}, "maxItems": 120,
+                           "description": "marks left out: existing to remain, by others, owner furnished"},
+            "sheet_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 40,
+                          "description": "count only these sheets (this call; never saved)"},
+            "max_sheets": {"type": "integer", "minimum": 1, "maximum": 16,
+                           "description": "plan sheets counted by tag per call (default 8 electrical, 4 others)"},
+            "sweep": {"type": "string", "enum": ["auto", "off"], "description": "auto (electrical default): find the "
+                      "symbols of every count condition counted by hand on the trade's other sheets"},
+            "sweep_conditions": {"type": "array", "items": {"type": "string"}, "maxItems": 40,
+                                 "description": "the count conditions to sweep (id or name), instead of every one "
+                                                "counted by hand"},
+            "sweep_sheets": {"type": "string", "enum": ["same_series", "same_kind", "all"],
+                             "description": "where a hand-counted condition is searched: same_series (default: ED1xx "
+                                            "teaches ED1xx, E3xx teaches E3xx), same_kind (demolition or new work), all"},
+            "ink": {"type": "string", "enum": ["dark", "grey"],
+                    "description": "dark (default) or grey: half-tone linework, existing to remain"},
+            "detail": {"type": "string", "enum": ["brief", "full"],
+                       "description": "brief (electrical default): sheet numbers, no ids; full: every list and id"},
+            "tag_sheets": {"type": "string", "enum": ["add_up", "best_per_area"],
+                           "description": "add_up (electrical default): every plan sheet that tags a mark adds its tags; "
+                                          "best_per_area: a mark is counted once per floor, from the sheet that tags it "
+                                          "most (plans that retag one floor's fixtures)"},
+            "save_options": {"type": "boolean", "description": "keep the options sent as this project's defaults"},
+            "clear_options": {"type": "boolean", "description": "drop this project's saved options for the trade"},
+        }, ["trade"]),
         "method": "POST", "path": "/api/projects/{project_id}/canvas/trade-takeoff",
-        "body": ("trade",), "kind": "pencil", "timeout": 120.0,
+        "body": ("trade", "marks", "skip_marks", "sheet_ids", "max_sheets", "sweep", "sweep_conditions", "sweep_sheets",
+                 "ink", "detail", "tag_sheets", "save_options", "clear_options"), "kind": "pencil", "timeout": 300.0,
     },
     {
         "name": "roof_takeoff",
@@ -2761,9 +2812,19 @@ TOOLS: list[dict[str, Any]] = [
                                                                    "pending (pencil) shapes; the legend and the result say "
                                                                    "they are not reviewed. Default false: kept work only, as "
                                                                    "the Export menu prints")},
+            "format": {"type": "string", "enum": ["marked", "bluebeam"], "description": (
+                "'marked' (default) = the marked set above. 'bluebeam' = for an estimator who finishes in Bluebeam Revu: "
+                "a copy of each plan file (a zip when there are several) with the canvas's counts as native Revu Count "
+                "markups, one group per condition per page in the condition's color, editable and totalled in Revu's "
+                "Markups List. Counts only; the plan files themselves are never changed")},
+            "schedule_sheet": {"type": "string", "description": (
+                "with format 'bluebeam': the sheet key of the fixture/device schedule; each count condition's total is "
+                "written in a callout beside the schedule row that carries its tag (a tag the schedule lacks is listed "
+                "in the result, not placed)")},
         }),
         "method": "GET", "path": "/api/projects/{project_id}/canvas/export",
-        "query": {"sheet": "sheet", "dark": "dark", "include_pencil": "include_pencil"}, "kind": "binary",
+        "query": {"sheet": "sheet", "dark": "dark", "include_pencil": "include_pencil", "format": "format",
+                  "schedule_sheet": "schedule_sheet"}, "kind": "binary",
     },
 
     # ── annotations + the approval family (agent half) ───────────────────────
@@ -2867,7 +2928,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "symbol_sweep",
         "description": ("COUNT A REPEATED PLAN SYMBOL — corner guards, floor boxes, drains, door tags, transition "
-                        "markers — from ONE example, with the canvas's own symbol-sweep engine (vector "
+                        "markers, light fixtures, demolished devices — from ONE example (or from a count condition's "
+                        "kept markers: seed.condition), with the canvas's own symbol-sweep engine (vector "
                         "fingerprint + geometric scoring; no ML, no vision). READ-ONLY. Seed with seed.rect (a "
                         "tight marquee around one whole instance) or seed.point (ON its linework — the connected "
                         "ink under it seeds). scope:'sheet' counts the seed's sheet; scope:'all' (or sheet_ids) "
@@ -5556,6 +5618,14 @@ def _run_tool(project_id: str, name: str, args: dict | None, base_url: str, toke
                 "unreviewed_note": ("Unreviewed agent shapes are drawn in this file: say so when you hand it over, and that "
                                     "the Export menu leaves them out until they are kept (Keep on the canvas).")}
                if resp.headers.get("x-spline-unreviewed-shapes", "").isdigit() else {}),
+            # export_marked_set format "bluebeam": what went into the Revu copy, so the hand-over can say it
+            **({"bluebeam": {"count_markers": int(resp.headers["x-spline-bluebeam-markers"]),
+                             "count_groups": int(resp.headers.get("x-spline-bluebeam-groups") or 0),
+                             **({"schedule_callouts": int(resp.headers["x-spline-bluebeam-callouts"])}
+                                if resp.headers.get("x-spline-bluebeam-callouts", "").isdigit() else {}),
+                             **({"not_in_schedule": resp.headers["x-spline-bluebeam-not-in-schedule"].split(", ")}
+                                if resp.headers.get("x-spline-bluebeam-not-in-schedule") else {})}}
+               if resp.headers.get("x-spline-bluebeam-markers", "").isdigit() else {}),
             # an empty file is not a deliverable (QA: an empty estimate and a $0 bid sheet were announced "ready")
             **({"unpriced": True, "reason": empty,
                 "note": ("The file holds every quantity but no line has a price yet, so its totals are $0: do not call it "

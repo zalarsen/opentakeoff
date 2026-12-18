@@ -1,3 +1,112 @@
+> [!NOTE]
+> **This is an unofficial fork of [OpenTakeoff](https://github.com/Kentucky-ai/opentakeoff) with electrical takeoff
+> added for Claude Code.** It is not made by or affiliated with Kentucky AI. Everything below the line is
+> OpenTakeoff's own README; its installers and auto-updates install their version, not this one.
+
+# Electrical takeoff for Claude (this fork)
+
+This fork adds one-call electrical counting to OpenTakeoff, built into its existing screens and MCP tools rather
+than as a separate app. Claude asks for an electrical takeoff once and gets the counts placed on the plans and a
+short summary back.
+
+## What it adds
+
+- **One-call electrical takeoff (`trade_takeoff`, `trade: "electrical"`):**
+  - reads the light fixture schedule, including schedules that are only plain text lines in the PDF;
+  - counts every fixture tag on every electrical plan sheet and adds them up across sheets;
+  - finds untagged devices and demolition items on the other sheets, learned from what you counted by hand on one
+    sheet, for every count condition in a single pass;
+  - compares totals with the schedule's quantities where the schedule has them.
+- **Demo counts from your own markers:** count one demo sheet by hand (or import it), and `symbol_sweep` /
+  `propose_symbol_count` take `seed.condition` to count that symbol on the next sheets.
+- **Checks, not guesses:** `count_takeoff` lists fixtures drawn with no tag (with the keynotes beside them) and tags
+  with no fixture symbol near them. A symbol you counted under two different conditions is left out and reported.
+- **Bluebeam in and out:**
+  - *Import markups* accepts a marked-up Bluebeam PDF. Its Count markups come in as your own kept counts, where
+    you placed them.
+  - *Export counts for Bluebeam (PDF)* writes a copy of each plan with the counts as editable Revu Count markups,
+    and can add a "Takeoff Qty" callout beside each schedule row.
+- English, Spanish and French text for the new menu item and dialog.
+
+## What it optimizes
+
+- **One call instead of one per sheet.** The server does the sheet-by-sheet work, so Claude doesn't spend turns or
+  tokens opening sheets.
+- **A short answer by default.** The electrical answer is a brief (totals, counts per sheet, symbol counts,
+  schedule differences and a short `look_at` list), usually around 1,500 tokens. Ask for `detail: "full"` when
+  you want everything.
+- **Fewer wrong tags.** Lower-case switch legs, title lettering and sheet numbers in a drawing index are no longer
+  read as fixture marks.
+- **Every choice is an option you can keep.** Pass any of these on a call, or add `save_options: true` to make them
+  the project's defaults (`clear_options: true` drops them):
+
+  | Option | What it does | Electrical default |
+  |---|---|---|
+  | `marks`, `skip_marks` | count these marks, or leave some out (for plans with no readable schedule) | from the schedule |
+  | `sheet_ids` | only these sheets (never saved) | all |
+  | `max_sheets` | most tag sheets counted, 1 to 16 | 8 |
+  | `sweep`, `sweep_conditions` | find symbols from your hand counts, and which conditions | `auto`, all taught |
+  | `sweep_sheets` | `same_series`, `same_kind` (demo with demo) or `all` | `same_series` |
+  | `ink` | `dark` or `grey` linework | `dark` |
+  | `detail` | `brief` or `full` answer | `brief` |
+  | `tag_sheets` | `add_up` across sheets, or upstream's `best_per_area` | `add_up` |
+
+## What it doesn't do yet
+
+It counts fixtures, devices and demo. It does not take off wire, conduit, feeders, panels or gear, or build
+assemblies. Symbol matching needs vector PDFs; it reads nothing on scanned sheets. Everything it places is pencil
+until you Accept it on the canvas.
+
+## Install
+
+Needs [Python 3.12](https://www.python.org/downloads/) (not 3.13+), [Node 20+](https://nodejs.org/) and Git.
+
+```bash
+git clone https://github.com/zalarsen/opentakeoff
+cd opentakeoff
+./electrical/start.sh                 # macOS / Linux / Git Bash
+```
+
+```powershell
+git clone https://github.com/zalarsen/opentakeoff
+cd opentakeoff
+powershell -ExecutionPolicy Bypass -File electrical\start.ps1     # Windows
+```
+
+The first run creates `backend/.venv`, installs the packages and builds the app; later runs just start it
+(`--update` / `-Update` reinstalls after a `git pull`). It prints a one-use sign-in address: open it within five
+minutes. Your projects live in `~/OpenTakeoff`.
+
+## Connect Claude Code
+
+1. In the app: **Settings → Account & AI → Connect your own AI agent**, then **Connect**.
+2. Point Claude Code at this fork's MCP server (not the npm one, which doesn't have these changes). The start
+   script prints the exact command:
+
+   ```bash
+   claude mcp add --scope user opentakeoff -- node /path/to/opentakeoff/mcp/index.js
+   ```
+3. Make a project, upload the plans, and hand count one demo sheet and one power sheet (or import a marked-up
+   Bluebeam PDF). Then ask Claude: *"Run an electrical takeoff on this project."*
+
+## Tests
+
+```bash
+cd backend && .venv/bin/python -m pytest tests/test_marker_sweep.py tests/test_trade_takeoff_options.py \
+  tests/test_bluebeam_import.py tests/test_count_takeoff.py
+cd mcp && npm test
+```
+
+The new tests draw a made-up sample clinic, so no real drawings are in the repository.
+
+## License
+
+AGPL-3.0-only, like OpenTakeoff. OpenTakeoff is Copyright (C) 2026 Kentucky AI; see [LICENSE](LICENSE) and
+[NOTICE](NOTICE). If you share this fork, or run it as a service other people use over a network, you must offer
+them its source.
+
+---
+
 <div align="center">
 
 <img src="docs/img/workflow/electrical-hero.gif" alt="The in-app Assistant placing electrical fixtures and conduit runs on a real public bid sheet (Mt. Orab Medical Office Building, E1.1) in the OpenTakeoff desktop app" width="100%">

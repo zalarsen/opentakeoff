@@ -57,8 +57,10 @@ def available() -> bool:
 
 
 def sign_in_switched_off() -> bool:
-    """``OTP_REQUIRE_SIGN_IN=0`` stated: no Kentucky AI sign-in is asked for, by the app or by its MCP."""
-    return os.getenv("OTP_REQUIRE_SIGN_IN", "1").strip().lower() in ("0", "false", "no", "off")
+    """No Kentucky AI sign-in is asked for, by the app or by its MCP. This fork works without an account: sign-in is
+    off unless ``OTP_REQUIRE_SIGN_IN`` is stated on (1 / true / yes / on). Signing in stays available for the optional
+    Kentucky AI features (Settings → Account & AI)."""
+    return os.getenv("OTP_REQUIRE_SIGN_IN", "0").strip().lower() not in ("1", "true", "yes", "on")
 
 
 def sign_in_required() -> bool:

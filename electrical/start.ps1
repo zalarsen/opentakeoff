@@ -54,7 +54,20 @@ Write-Host ""
 Write-Host "Connect Claude Code to this copy (once):"
 Write-Host "  claude mcp add --scope user opentakeoff -- node `"$Root\mcp\index.js`""
 Write-Host "Then in the app: Settings > Account & AI > Connect your own AI agent."
-Write-Host "Open the sign-in address printed below within five minutes."
+Write-Host "No account is needed. This window opens the app in your browser once it starts; keep this window open."
 Write-Host ""
+
+# local_server.py prints a one-use address that signs this browser in to the app on this computer (it only listens on
+# 127.0.0.1). Open it for the person, so the app opens straight in.
+$ErrorActionPreference = "Continue"
+$env:PYTHONUNBUFFERED = "1"
+$opened = $false
 Set-Location backend
-& $Py local_server.py
+& $Py local_server.py 2>&1 | ForEach-Object {
+    $line = "$_"
+    Write-Host $line
+    if (-not $opened -and $line -match 'http://127\.0\.0\.1:\d+/api/local/session\?code=\S+') {
+        $opened = $true
+        Start-Process $Matches[0]
+    }
+}

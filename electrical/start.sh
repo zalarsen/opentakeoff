@@ -52,6 +52,23 @@ echo
 echo "Connect Claude Code to this copy (once):"
 echo "  claude mcp add --scope user opentakeoff -- node \"$ROOT/mcp/index.js\""
 echo "Then in the app: Settings > Account & AI > Connect your own AI agent."
-echo "Open the sign-in address printed below within five minutes."
+echo "No account is needed. This window opens the app in your browser once it starts; keep this window open."
 echo
-cd backend && exec "$ROOT/$PY" local_server.py
+
+# local_server.py prints a one-use address that signs this browser in to the app on this computer (it only listens on
+# 127.0.0.1). Open it for the person, so the app opens straight in.
+opened=""
+cd backend
+PYTHONUNBUFFERED=1 "$ROOT/$PY" local_server.py 2>&1 | while IFS= read -r line; do
+  printf '%s\n' "$line"
+  if [ -z "$opened" ]; then
+    case "$line" in
+      *"http://127.0.0.1:"*"/api/local/session?code="*)
+        url="http${line#*http}"; url="${url%% *}"; opened=1
+        if command -v open >/dev/null 2>&1; then open "$url"
+        elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url" >/dev/null 2>&1 &
+        elif command -v cmd.exe >/dev/null 2>&1; then cmd.exe /c start "" "$url"
+        fi ;;
+    esac
+  fi
+done

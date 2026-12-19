@@ -213,7 +213,7 @@ export default function Shell() {
   // wall: shown while this app is signed out of Kentucky AI and the welcome card has been answered.
   const accountSigned = account.state === "signed_in" || account.state === "offline";
   const accountStep = !!(account.loaded && account.available && !accountSigned && !account.first_run);
-  const welcomeOpen = !!(account.loaded && account.available && !accountSigned && (account.required || account.first_run));
+  const welcomeOpen = !!(account.loaded && account.available && !accountSigned && account.required);
   const adopt = companyToAdopt(savedCompanyName, account);
   const adopted = useRef("");
   useEffect(() => {

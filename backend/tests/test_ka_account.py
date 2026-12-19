@@ -495,17 +495,16 @@ def test_sign_in_is_required_when_the_app_opens(platform, client, monkeypatch):
     assert client.post("/api/account/skip").status_code == 200
 
 
-def test_a_free_account_is_required_by_default(platform, client, monkeypatch):
-    # founder 2026-12-07: "free account is required regardless": with OTP_REQUIRE_SIGN_IN unset the welcome card stays
-    # until the app is signed in and "Continue without an account" is refused; only a stated 0 turns it off
+def test_no_account_is_required_by_default_in_this_fork(platform, client, monkeypatch):
+    # this fork opens without a Kentucky AI account; only a stated on value asks for one, as upstream does by default
     monkeypatch.delenv("OTP_REQUIRE_SIGN_IN", raising=False)
     view = client.get("/api/account").json()
-    assert view["required"] is True and view["state"] == "signed_out"
-    assert client.post("/api/account/skip").status_code == 409
-    for on in ("", "1", "true", "on", "maybe"):
+    assert view["required"] is False and view["state"] == "signed_out"
+    for on in ("1", "true", "on", "yes"):
         monkeypatch.setenv("OTP_REQUIRE_SIGN_IN", on)
         assert client.get("/api/account").json()["required"] is True, on
-    for off in ("0", "no", "false", "off"):
+        assert client.post("/api/account/skip").status_code == 409
+    for off in ("", "0", "no", "false", "off", "maybe"):
         monkeypatch.setenv("OTP_REQUIRE_SIGN_IN", off)
         assert client.get("/api/account").json()["required"] is False, off
     after = client.post("/api/account/skip")

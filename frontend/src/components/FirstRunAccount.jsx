@@ -4,7 +4,6 @@
 // OTP_REQUIRE_SIGN_IN=0 stated (a developer checkout, an e2e run, a self-host without Kentucky AI) brings back "Continue
 // without an account" (or Escape), and the sidebar's Finish setup list keeps nudging (backend: ka_account.sign_in_required).
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router";
 import { OpenTakeoffMark } from "../brand/marks.jsx";
 import UsageSetting from "./UsageSetting.jsx";
 import { useDesktopUsage } from "../lib/desktopUsage.js";
@@ -18,7 +17,6 @@ export const TASK_PAGE = /^\/(approvals|marketplace)(\/|$)/;   // and the portal
 
 export default function FirstRunAccount() {
   const a = useAccount();
-  const { pathname } = useLocation();
   const [waiting, setWaiting] = useState(false);
   const [err, setErr] = useState("");
   const [retry, setRetry] = useState(null);   // "signin" | "create" when sign-in was unavailable
@@ -26,7 +24,9 @@ export default function FirstRunAccount() {
   const box = useRef(null);
   const required = !!a.required;
   const signed = a.state === "signed_in" || a.state === "offline";
-  const open = a.loaded && a.available && !signed && (required || (a.first_run && !TASK_PAGE.test(pathname)));
+  // This fork opens straight in: the card shows only when OTP_REQUIRE_SIGN_IN=1 asks for an account. Signing in stays
+  // in Settings → Account & AI for the optional Kentucky AI features.
+  const open = a.loaded && a.available && !signed && required;
   // A modal dialog: focus moves into it, Tab stays inside it, Escape closes it (it is "Continue without an account").
   useEffect(() => {
     if (!open) return undefined;

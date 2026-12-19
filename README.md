@@ -26,6 +26,9 @@ short summary back.
     you placed them.
   - *Export counts for Bluebeam (PDF)* writes a copy of each plan with the counts as editable Revu Count markups,
     and can add a "Takeoff Qty" callout beside each schedule row.
+- **No account needed:** the app opens straight in, and Claude Code connects, without a Kentucky AI account. Signing
+  in stays in Settings for Kentucky AI's optional features; `OTP_REQUIRE_SIGN_IN=1` brings back upstream's
+  required sign-in. The app still listens only on this computer (127.0.0.1).
 - English, Spanish and French text for the new menu item and dialog.
 
 ## What it optimizes
@@ -74,8 +77,8 @@ powershell -ExecutionPolicy Bypass -File electrical\start.ps1     # Windows
 ```
 
 The first run creates `backend/.venv`, installs the packages and builds the app; later runs just start it
-(`--update` / `-Update` reinstalls after a `git pull`). It prints a one-use sign-in address: open it within five
-minutes. Your projects live in `~/OpenTakeoff`.
+(`--update` / `-Update` reinstalls after a `git pull`). It opens the app in your browser by itself, and no account
+is needed. Keep the window open while you work. Your projects live in `~/OpenTakeoff`.
 
 ## Connect Claude Code
 

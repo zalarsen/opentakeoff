@@ -15,15 +15,16 @@ else PY=""; fi
 if [ -z "$PY" ] || [ "${1:-}" = "--update" ] || [ ! -d frontend/node_modules ] || [ ! -d mcp/node_modules ]; then
   if [ -z "$PY" ]; then
     BASE=""
-    for c in python3.12 python3 python py; do
-      if command -v "$c" >/dev/null 2>&1; then
-        args=(); [ "$c" = py ] && args=(-3.12)
-        if "$c" "${args[@]}" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)' 2>/dev/null; then
-          BASE="$c ${args[*]}"; break
-        fi
+    # No arrays here: macOS ships bash 3.2, where an empty array under `set -u` is an error.
+    for c in python3.12 /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12 \
+             /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 python3 python "py -3.12"; do
+      exe="${c%% *}"; opt=""; [ "$exe" != "$c" ] && opt="${c#* }"
+      command -v "$exe" >/dev/null 2>&1 || continue
+      if $exe $opt -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)' 2>/dev/null; then
+        BASE="$c"; break
       fi
     done
-    [ -n "$BASE" ] || { echo "Python 3.12 is required (3.13+ is not supported yet). Install it, then run this again."; exit 1; }
+    [ -n "$BASE" ] || { echo "Python 3.12 is required (3.13+ is not supported yet). On a Mac: brew install python@3.12, or the 3.12 installer from python.org. Then run this again."; exit 1; }
     command -v node >/dev/null 2>&1 || { echo "Node 20 or later is required. Install it, then run this again."; exit 1; }
     echo "Creating backend/.venv with $BASE"
     $BASE -m venv backend/.venv

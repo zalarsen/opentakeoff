@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 
+import pdfdoc
+
 log = logging.getLogger("spline.watermark")
 
 TEXT = "Made with OpenTakeoff"
@@ -67,7 +69,7 @@ def stamp_pdf(data: bytes, *, size_pt: float = 9.0) -> bytes:
             mark = [cx - size_pt, cy - size_pt, sw - margin + 2, cy + size_pt]
             # annotations draw over page content: a label box already in this corner (the marked set's sheet label)
             # would hide the mark, so it moves left of it
-            for ref in page.get("/Annots") or []:
+            for ref in pdfdoc.annot_list(page):
                 try:
                     x0, y0, x1, y1 = (float(v) for v in ref.get_object()["/Rect"])
                 except Exception:  # noqa: BLE001

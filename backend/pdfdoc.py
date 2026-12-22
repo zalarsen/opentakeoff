@@ -539,7 +539,7 @@ class Page(_PageFrame):
             return self.legacy.annots()
         return [SimpleNamespace(rect=Rect(a.get_object()['/Rect']) * self.to_unrotated,
                                 info={'title': str(a.get_object().get('/T', '')), 'content': str(a.get_object().get('/Contents', ''))})
-                for a in self.spec.get('/Annots', [])]
+                for a in annot_list(self.spec)]
 
     def set_rotation(self, degrees):
         _record_write(self.parent,'page',self.number,'set_rotation',(degrees,),{})
@@ -1807,6 +1807,14 @@ class Quad:
         return iter((self.ul, self.ur, self.ll, self.lr))
 
 
+def annot_list(page) -> list:
+    """A page dictionary's /Annots entries. An explicit `/Annots null` is legal PDF and reads as none: pypdf returns a
+    NullObject for it, which is truthy and not iterable."""
+    a = page.get("/Annots")
+    a = a.get_object() if a is not None else None
+    return list(a) if isinstance(a, list) else []
+
+
 def _resolved(value):
     return value.get_object() if hasattr(value, 'get_object') else value
 
@@ -2366,7 +2374,7 @@ def _path_events(page, include_annots=False, layers_only=False, paints_only=Fals
         events.append({'kind':'group','layer':None,'visible':True,'items':None,'closed':None})
     walk(page.spec.get('/Contents'), resources)
     if include_annots:
-        for ref in page.spec.get('/Annots', []):
+        for ref in annot_list(page.spec):
             annot = _resolved(ref)
             if int(annot.get('/F', 0)) & (1 | 2 | 32):
                 continue

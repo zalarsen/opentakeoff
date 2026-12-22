@@ -73,13 +73,6 @@ def _frames(path):
         doc.close()
 
 
-def _annot_refs(page) -> list:
-    """The page's /Annots entries; the array itself may be an indirect object."""
-    a = page.get("/Annots")
-    a = a.get_object() if a is not None and hasattr(a, "get_object") else a
-    return list(a or [])
-
-
 # ---------------------------------------------------------------------------------------------------------- reading
 
 def _is_count(o) -> bool:
@@ -95,7 +88,7 @@ def read_counts(path, pages=None) -> dict:
         if pages and i + 1 not in pages:
             continue
         subj = collections.defaultdict(list)
-        for ref in _annot_refs(page):
+        for ref in pdfdoc.annot_list(page):
             o = ref.get_object()
             if not _is_count(o):
                 continue
@@ -114,7 +107,7 @@ def read_callouts(path, page: int) -> list[dict]:
     reader = PdfReader(str(path))
     to_tl = _frames(path)[page - 1][0]
     out = []
-    for ref in _annot_refs(reader.pages[page - 1]):
+    for ref in pdfdoc.annot_list(reader.pages[page - 1]):
         o = ref.get_object()
         if o.get("/Subtype") != "/FreeText":
             continue
@@ -136,7 +129,8 @@ def schedule_rows(path, page: int, marks) -> dict:
         doc.close()
     if not words:
         return {}
-    col = collections.Counter(round(w[0] / 6) for w in words).most_common(1)[0][0]
+    # count different marks per column, not words: one mark repeated down a notes column must not outvote the tag column
+    col = collections.Counter(c for _, c in {(w[4], round(w[0] / 6)) for w in words}).most_common(1)[0][0]
     rows = {}
     for w in sorted(words, key=lambda w: w[1]):
         if abs(round(w[0] / 6) - col) <= 1 and w[4] not in rows:
@@ -165,7 +159,7 @@ def callout_quantities(path, page: int, marks, author=None) -> dict:
 
 def _template(reader, subject=None):
     for page in reader.pages:
-        for ref in _annot_refs(page):
+        for ref in pdfdoc.annot_list(page):
             o = ref.get_object()
             if _is_count(o) and (subject is None or str(o.get("/Subj", "")) == subject):
                 return o
@@ -188,10 +182,10 @@ def _form(writer, bbox, content: str, resources: DictionaryObject):
 
 
 def _annots(page, writer):
-    if "/Annots" not in page:
-        page[NameObject("/Annots")] = ArrayObject()
-    a = page["/Annots"]
-    return a.get_object() if hasattr(a, "get_object") else a
+    a = page["/Annots"].get_object() if "/Annots" in page else None
+    if not isinstance(a, ArrayObject):
+        a = page[NameObject("/Annots")] = ArrayObject()
+    return a
 
 
 def _own_annots(writer) -> None:
@@ -203,16 +197,16 @@ def _own_annots(writer) -> None:
         ref = getattr(a, "idnum", None)
         if ref is None:
             continue
-        if ref in seen:
+        if ref in seen and isinstance(a.get_object(), ArrayObject):
             page[NameObject("/Annots")] = ArrayObject(list(a.get_object()))
         seen.add(ref)
 
 
 def _remove(page, test) -> int:
     annots = page.get("/Annots")
-    if not annots:
+    arr = annots.get_object() if annots is not None else None
+    if not isinstance(arr, ArrayObject):
         return 0
-    arr = annots.get_object()
     keep = [r for r in arr if not test(r.get_object())]
     n = len(arr) - len(keep)
     arr.clear()

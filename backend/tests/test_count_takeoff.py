@@ -345,3 +345,12 @@ def test_count_takeoff_books_a_mark_to_the_condition_named_and_counts_only_insid
     part = client.post(URL, json={"sheet_id": SHEET, "trade": "plumbing", "marks": [{"mark": "P-1"}],
                                   "region": [0.0, 0.0, 0.15, 1.0]}, headers=HDR).json()
     assert part["proposed_count"] == 1 and part["counts"][0]["outside_region"] == 1
+
+
+def test_count_conditions_keep_their_hyphen_so_b1_never_lands_on_b_1(plan):
+    client, root = plan
+    import main
+    for tag in ("B-1", "B1", "b-1"):
+        main._add_condition_for("p1", main.AddConditionBody(tag=tag, trade="electrical", measure_kind="count"), {"name": "t"})
+    tags = [c["finish_tag"] for c in _read_doc(root)["conditions"] if c.get("trade") == "electrical"]
+    assert sorted(tags) == ["B-1", "B1"]

@@ -24801,8 +24801,11 @@ def _add_condition_locked(project_id: str, body: AddConditionBody, tag: str, est
     import uuid
     ann = _read_annotations(project_id)
     conds = ann.setdefault("conditions", [])
-    ntag = _norm_finish_tag(tag)
-    existing = next((c for c in conds if (c.get("work_package_id") or "") == body.work_package_id and _canvas_trade(c) == body.trade and _norm_finish_tag(c.get("finish_tag")) == ntag), None)
+    # finishes: CPT-1 is CPT1. Counts: light B1 and boiler B-1 are different items, so punctuation counts
+    same = ((lambda s: re.sub(r"\s+", "", str(s or "").upper())) if body.measure_kind in ("count", "each")
+            else _norm_finish_tag)
+    ntag = same(tag)
+    existing = next((c for c in conds if (c.get("work_package_id") or "") == body.work_package_id and _canvas_trade(c) == body.trade and same(c.get("finish_tag")) == ntag), None)
     if existing is not None:
         return {"ok": True, "condition_id": existing.get("id"), "finish_tag": existing.get("finish_tag"),
                 "conditions": len(conds), "already": True}

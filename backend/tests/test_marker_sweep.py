@@ -13,6 +13,7 @@ import bluebeam_import
 import marker_sweep as mw
 import marker_symbols as ms
 import pdfdoc
+import watermark
 
 W, H = 1224, 792            # 17x11 sheet, points
 
@@ -282,3 +283,35 @@ def test_a_schedule_read_as_whole_lines_gives_its_marks_not_its_wrapped_words():
     assert main._line_schedule_marks(table) == [("L1", "2X4 LED TROFFER"), ("L2-4", "4' LINEAR SLOT"),
                                                 ("D", "6\" DOWNLIGHT")]
     assert main._line_schedule_marks({**table, "source": "plan_index"}) is None
+
+
+def test_a_page_with_an_explicit_null_annots_is_read_swept_and_written(plan, tmp_path):
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, NullObject
+    w = PdfWriter(clone_from=PdfReader(plan))
+    for page in w.pages:
+        page[NameObject("/Annots")] = NullObject()
+    src = tmp_path / "null-annots.pdf"
+    w.write(src)
+    assert bb.read_counts(src) == {}
+    doc = pdfdoc.open_pdf(str(src))
+    try:
+        assert doc[0].annots() == [] and pdfdoc.drawings(doc[0])
+    finally:
+        doc.close()
+    rep = bb.write_markups(src, tmp_path / "out.pdf", counts=[{"page": 1, "subject": "F1", "points": F1_AT}])
+    assert rep["counts"][0]["placed"] == 5
+    data = (tmp_path / "out.pdf").read_bytes()
+    assert watermark.stamp_pdf(data) != data      # stamp_pdf hands back the input when it fails
+
+
+def test_a_mark_repeated_in_the_notes_does_not_outvote_the_schedule_column(tmp_path):
+    path = tmp_path / "schedule.pdf"
+    c = canvas.Canvas(str(path), pagesize=(W, H), invariant=1)
+    for y, mark in ((100, "F1"), (120, "F2"), (140, "F3")):
+        _text(c, 100, y, mark)
+    for y in range(300, 400, 20):
+        _text(c, 500, y, "F1")
+    c.save()
+    assert {m: round(r["x0"]) for m, r in bb.schedule_rows(path, 1, ["F1", "F2", "F3"]).items()} == {
+        "F1": 100, "F2": 100, "F3": 100}
